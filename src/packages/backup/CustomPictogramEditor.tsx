@@ -802,7 +802,9 @@ export default function CustomPictogramEditor({
             )}
           </View>
           <View className='custom-pictogram-editor__fields'>
+            <Text id='custom-pictogram-name-label' className='custom-pictogram-editor__field-label'>{isPerson ? '全名（必填）' : '图卡名称（必填）'}</Text>
             <Input
+              id='custom-pictogram-name-input'
               className='custom-pictogram-input'
               maxlength={40}
               placeholder={isPerson ? '全名（必填）' : '图卡名称（必填）'}
@@ -812,7 +814,9 @@ export default function CustomPictogramEditor({
                 updateField('label', event.detail.value)
               }
             />
+            <Text id='custom-pictogram-vocalization-label' className='custom-pictogram-editor__field-label'>朗读文字（可选）</Text>
             <Input
+              id='custom-pictogram-vocalization-input'
               className='custom-pictogram-input'
               maxlength={60}
               placeholder='朗读文字；留空时使用图卡名称'
@@ -862,7 +866,9 @@ export default function CustomPictogramEditor({
                 录音只保存在当前设备，随主动导出的完整备份迁移；没有录音时使用上方朗读文字。
               </Text>
             </View>
+            <Text id='custom-pictogram-synonyms-label' className='custom-pictogram-editor__field-label'>{isPerson ? '同义词（人物卡不使用）' : '同义词（可选）'}</Text>
             <Input
+              id='custom-pictogram-synonyms-input'
               className='custom-pictogram-input'
               maxlength={160}
               placeholder={isPerson ? '人物仅按全名匹配，不使用昵称' : '同义词，用逗号分隔'}
@@ -872,7 +878,9 @@ export default function CustomPictogramEditor({
                 updateField('synonyms', event.detail.value)
               }
             />
+            <Text id='custom-pictogram-category-label' className='custom-pictogram-editor__field-label'>语义分类</Text>
             <Input
+              id='custom-pictogram-category-input'
               className='custom-pictogram-input'
               maxlength={40}
               placeholder='语义分类，例如：饮食、家人'

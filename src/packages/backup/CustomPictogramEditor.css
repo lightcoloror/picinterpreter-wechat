@@ -157,6 +157,7 @@
   background: #f4f8f1;
 }
 
+.custom-pictogram-editor__field-label,
 .custom-pictogram-editor__sound-label {
   display: block;
   color: #153f36;

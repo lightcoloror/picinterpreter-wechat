@@ -4,7 +4,8 @@ import { apiBaseUrlFor } from '../config/runtimeCapabilities'
 import { taroCboardSessionStore } from './taroCboardAccountPort'
 import {
   createPrivateDeviceDataCloudPort,
-  createPrivatePictureLibraryCloudPort
+  createPrivatePictureLibraryCloudPort,
+  PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE
 } from './privatePictureLibraryCloudPort'
 
 const fs = Taro.getFileSystemManager()
@@ -63,7 +64,8 @@ function removeFile(filePath: string) {
 
 function createTaroPrivateArchiveDependencies(tempFilePrefix: string) {
   return {
-    apiBaseUrl: apiBaseUrlFor('cloudFeatures'),
+    apiBaseUrl: apiBaseUrlFor('privateCloudBackup'),
+    unavailableMessage: PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE,
     getAuthToken: () => taroCboardSessionStore.getAuthToken(),
     request: async options => {
       const response = await Taro.request({

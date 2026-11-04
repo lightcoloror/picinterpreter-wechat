@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useDidHide, useDidShow } from '@tarojs/taro'
 import { buildReceiverReading } from '@cboard-communication-core/receiverReading'
 import type { ReceiverHistoryEntry } from '@cboard-communication-core/receiverPipeline'
-import { buildReceiverMeaningAssessment, isReceiverPunctuation } from '@cboard-communication-core/receiverPipeline'
+import { buildReceiverDisplayMeaningAssessment, isReceiverPunctuation } from '@cboard-communication-core/receiverPipeline'
 import { ScrollView, Text, View } from '@tarojs/components'
 import type { CommunicationOutputItem } from '@cboard-communication-core/symbolMatching'
 import {
@@ -53,6 +53,7 @@ export default function ReceiverDisplayPage({
   onClose
 }: ReceiverDisplayPageProps) {
   const reading = buildReceiverReading(speechText, sequence, items)
+  const meaning = buildReceiverDisplayMeaningAssessment(speechText, sequence, items)
   const [segmentIndex, setSegmentIndex] = useState<number | null>(startSegmented && reading.canSegment ? 0 : null)
   const segment = segmentIndex === null ? null : reading.segments[segmentIndex]
   const visibleItems = segment ? segment.itemIndices.map(index => items[index]) : items
@@ -194,6 +195,7 @@ export default function ReceiverDisplayPage({
 
       <View className='receiver-reading' id='receiver-reading'>
         <Text className='receiver-reading__original'>{speechText}</Text>
+        {meaning.requiresAssistance && <Text id='receiver-display-meaning-warning'>请伙伴辅助解释：{meaning.unresolvedMeaningItems.map(item => item.token + (item.explanation ? `（${item.explanation}）` : '')).join('、')}。文字是原话参照，不表示已经理解。</Text>}
         <PatientActionButton action={PATIENT_ACTION_IDS.fullscreen} id='receiver-reading-toggle'
           label={segment ? '看整句' : '一段一段看'} ariaLabel={segment ? '返回完整原句和图片' : '按原文分段阅读'}
           disabled={!segment && !reading.canSegment} onClick={() => changeReading(segment ? null : 0)}
@@ -232,7 +234,7 @@ export default function ReceiverDisplayPage({
           </View>
         ))}
       </ScrollView>
-      {buildReceiverMeaningAssessment(speechText, items.map(item => ({ id: item.id, token: item.label, matchType: 'manual', tile: { ...item, textOnly: item.textOnly, tile: item } }))).requiresAssistance &&
+      {meaning.requiresAssistance &&
         <Text>文字仅供伙伴核对原话，请辅助解释并等待对方回应，不代表已经理解。</Text>}
 
       {attributedItems.length > 0 && (

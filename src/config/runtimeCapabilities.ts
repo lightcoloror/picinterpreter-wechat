@@ -8,6 +8,7 @@ export interface RuntimeCapabilityEnvironment {
   releaseChannel?: string
   apiBaseUrl?: string
   enableCloudFeatures?: string
+  enablePrivateCloudBackup?: string
   enableAiFeatures?: string
   enableTextAiFeatures?: string
   enableOcr?: string
@@ -20,6 +21,7 @@ export interface RuntimeCapabilities {
   apiBaseUrl: string
   hasPublicHttpsApi: boolean
   cloudFeatures: boolean
+  privateCloudBackup: boolean
   aiFeatures: boolean
   textAiFeatures: boolean
   ocr: boolean
@@ -31,6 +33,7 @@ export const runtimeCapabilities = createRuntimeCapabilities({
   releaseChannel: process.env.TARO_APP_RELEASE_CHANNEL,
   apiBaseUrl: process.env.TARO_APP_API_BASE_URL,
   enableCloudFeatures: process.env.TARO_APP_ENABLE_CLOUD_FEATURES,
+  enablePrivateCloudBackup: process.env.TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP,
   enableAiFeatures: process.env.TARO_APP_ENABLE_AI_FEATURES,
   enableTextAiFeatures: process.env.TARO_APP_ENABLE_TEXT_AI_FEATURES,
   enableOcr: process.env.TARO_APP_ENABLE_OCR,
@@ -39,7 +42,7 @@ export const runtimeCapabilities = createRuntimeCapabilities({
 })
 
 export function apiBaseUrlFor(
-  capability: 'cloudFeatures' | 'aiFeatures' | 'textAiFeatures' | 'ocr' | 'dialectAsr' | 'onlinePictograms',
+  capability: 'cloudFeatures' | 'privateCloudBackup' | 'aiFeatures' | 'textAiFeatures' | 'ocr' | 'dialectAsr' | 'onlinePictograms',
   capabilities: RuntimeCapabilities = runtimeCapabilities
 ): string {
   if (!capabilities[capability]) return ''

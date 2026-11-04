@@ -4,14 +4,16 @@ import './CommunicationSettings.css'
 
 interface CommunicationOnboardingProps {
   onComplete: () => void
+  isFirstUse?: boolean
 }
 
 export default function CommunicationOnboarding({
-  onComplete
+  onComplete,
+  isFirstUse = true
 }: CommunicationOnboardingProps) {
   return (
     <View className='communication-onboarding'>
-      <Text className='communication-onboarding__eyebrow'>图语家 · 第一次使用</Text>
+      <Text className='communication-onboarding__eyebrow'>{isFirstUse ? '图语家 · 第一次使用' : '图语家 · 使用说明'}</Text>
       <Text className='communication-onboarding__title'>
         {COMMUNICATION_ONBOARDING_CONTENT.title}
       </Text>
@@ -30,6 +32,13 @@ export default function CommunicationOnboarding({
           </View>
         ))}
       </View>
+      <Button
+        id='skip-communication-onboarding-button'
+        className='button communication-onboarding__start'
+        onClick={onComplete}
+      >
+        {isFirstUse ? '暂时跳过，直接沟通' : '返回沟通'}
+      </Button>
       <Button
         id='complete-communication-onboarding-button'
         className='button button--primary communication-onboarding__start'

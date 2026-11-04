@@ -16,6 +16,16 @@ declare module '@cboard-communication-core/pictogramSemantics' {
     candidateEvidence?: string
   }
   export const PICTOGRAM_SEMANTICS_VERSION: string
+  export function buildPictogramSemantics(options?: {
+    token?: string
+    query?: string
+    locale?: string
+    provider?: string
+    originalId?: string
+    sourceLabels?: string[]
+    sourceDefinitions?: string[]
+    sourceCategories?: string[]
+  }): PictogramSemantics
   export function getConceptEnglishQuery(token: string): string | null
   export function getPictogramSegmentationTerms(): string[]
   export function getSemanticCandidateQueries(token: string): string[]

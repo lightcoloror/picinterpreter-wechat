@@ -25,6 +25,9 @@ export function isGeneratedLocalDataFileName(fileName: string) {
   return (
     /^picinterpreter-.*\.(zip|json|txt)$/i.test(name) ||
     /^picinterpreter-tts-current\.mp3$/i.test(name) ||
+    /^care-[a-f0-9]{64}\.json(?:\.tmp)?$/i.test(name) ||
+    /^care-picture-[a-f0-9]{64}\.(png|jpg|jpeg|webp)$/i.test(name) ||
+    /^tuyujia-device-[0-9]+\.zip$/i.test(name) ||
     /^图语家_(对话记录|常用语)_.*\.(json|txt)$/u.test(name)
   )
 }

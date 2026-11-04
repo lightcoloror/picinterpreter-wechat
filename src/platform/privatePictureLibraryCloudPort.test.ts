@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import {
   PRIVATE_PICTURE_LIBRARY_MAX_BYTES,
+  PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE,
   createPrivateDeviceDataCloudPort,
   createPrivatePictureLibraryCloudPort
 } from './privatePictureLibraryCloudPort'
@@ -51,6 +52,19 @@ function createHarness() {
 }
 
 describe('private picture library cloud port', () => {
+  test.each([createPrivatePictureLibraryCloudPort, createPrivateDeviceDataCloudPort])('a withheld archive endpoint cannot read identity or send any cloud operation', async createPort => {
+    const getAuthToken = vi.fn(() => { throw Error('identity must not be read') })
+    const request = vi.fn(), uploadArchive = vi.fn(), downloadArchive = vi.fn()
+    const port = createPort({ apiBaseUrl: '', unavailableMessage: PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE, getAuthToken, request, uploadArchive, downloadArchive })
+    expect(port.configured).toBe(false)
+    for (const action of [() => port.getMetadata(), () => port.upload(encryptedArchive), () => port.download(), () => port.delete()]) {
+      await expect(action()).resolves.toEqual({ ok: false, message: PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE })
+    }
+    expect(getAuthToken).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+    expect(uploadArchive).not.toHaveBeenCalled()
+    expect(downloadArchive).not.toHaveBeenCalled()
+  })
   test('uploads encrypted private pictures with the authenticated API contract', async () => {
     const { dependencies, port } = createHarness()
     const data = encryptedArchive

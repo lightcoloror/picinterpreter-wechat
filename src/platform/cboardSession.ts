@@ -29,6 +29,7 @@ function parseStoredValue(value: unknown) {
 }
 
 function removeSessionKeys(storage: CboardSessionStorage) {
+  const isEmpty = (value: unknown) => value === undefined || value === null || value === ''
   for (const key of [
     CBOARD_ACCOUNT_SESSION_STORAGE_KEY,
     CBOARD_AUTH_TOKEN_STORAGE_KEY
@@ -38,6 +39,22 @@ function removeSessionKeys(storage: CboardSessionStorage) {
     } catch (error) {
       // Each key is removed independently so one storage failure cannot leak the other.
     }
+    // Reuse the same credential key as a zero-value fallback when a platform
+    // drops removeStorageSync but still permits writes. No new session format.
+    try {
+      if (!isEmpty(storage.getStorageSync(key))) storage.setStorageSync(key, '')
+    } catch (_) { /* Final readback below must still establish removal. */ }
+  }
+  try {
+    // Platform storage can acknowledge a removal without persisting it.
+    // A failed read is unknown, never proof that a credential was removed.
+    return [CBOARD_ACCOUNT_SESSION_STORAGE_KEY, CBOARD_AUTH_TOKEN_STORAGE_KEY]
+      .every(key => {
+        const value = storage.getStorageSync(key)
+        return isEmpty(value)
+      })
+  } catch (_) {
+    return false
   }
 }
 
@@ -101,6 +118,15 @@ export function createCboardSessionStore(storage: CboardSessionStorage) {
           JSON.stringify(session)
         )
         storage.setStorageSync(CBOARD_AUTH_TOKEN_STORAGE_KEY, session.token)
+        const saved = normalizeCboardAccountSession(
+          storage.getStorageSync(CBOARD_ACCOUNT_SESSION_STORAGE_KEY)
+        )
+        const compatibilityToken = storage.getStorageSync(CBOARD_AUTH_TOKEN_STORAGE_KEY)
+        if (!saved || JSON.stringify(saved) !== JSON.stringify(session) ||
+            compatibilityToken !== session.token) {
+          removeSessionKeys(storage)
+          return null
+        }
         return session
       } catch (error) {
         removeSessionKeys(storage)
@@ -109,7 +135,7 @@ export function createCboardSessionStore(storage: CboardSessionStorage) {
     },
 
     clear() {
-      removeSessionKeys(storage)
+      return removeSessionKeys(storage)
     },
 
     getAuthToken() {

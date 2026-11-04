@@ -6,12 +6,23 @@ import {
 } from './runtimeCapabilities'
 
 describe('runtime capabilities', () => {
+  it('keeps private cloud archives separate from enabled account sync', () => {
+    const environment = { releaseChannel: 'production', apiBaseUrl: 'https://api.example.cn', enableCloudFeatures: 'true' }
+    const firstRelease = createRuntimeCapabilities(environment)
+    expect(firstRelease.cloudFeatures).toBe(true)
+    expect(firstRelease.privateCloudBackup).toBe(false)
+    expect(apiBaseUrlFor('privateCloudBackup', firstRelease)).toBe('')
+    expect(createRuntimeCapabilities({ ...environment, enablePrivateCloudBackup: 'true' }).privateCloudBackup).toBe(true)
+    expect(createRuntimeCapabilities({ ...environment, enableCloudFeatures: 'false', enablePrivateCloudBackup: 'true' }).privateCloudBackup).toBe(false)
+    expect(createRuntimeCapabilities({ ...environment, apiBaseUrl: 'http://localhost', enablePrivateCloudBackup: 'true' }).privateCloudBackup).toBe(false)
+  })
   it('keeps every optional network feature off in an unconfigured production build', () => {
     expect(createRuntimeCapabilities({ releaseChannel: 'production' })).toEqual({
       releaseChannel: 'production',
       apiBaseUrl: '',
       hasPublicHttpsApi: false,
       cloudFeatures: false,
+      privateCloudBackup: false,
       aiFeatures: false,
       textAiFeatures: false,
       ocr: false,

@@ -7,6 +7,16 @@ function readProjectFile(relativePath: string) {
 }
 
 describe('receiver display orientation contract', () => {
+  test.each([
+    'src/packages/aac-import/pages/index/index.config.ts',
+    'src/packages/backup/pages/public-boards/index.config.ts',
+    'src/packages/backup/pages/boards/index.config.ts',
+    'src/packages/backup/pages/personal-images/index.config.ts',
+    'src/packages/backup/pages/library/index.config.ts',
+    'src/packages/management/pages/care/index.config.ts'
+  ])('related management and import pages explicitly allow rotation: %s', path => {
+    expect(readProjectFile(path)).toContain("pageOrientation: 'auto'")
+  })
   test('enables the application-level iPad rotation capability', async () => {
     vi.stubGlobal('defineAppConfig', (config: unknown) => config)
     try {

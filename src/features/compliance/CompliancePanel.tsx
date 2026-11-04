@@ -44,6 +44,9 @@ export default function CompliancePanel() {
       <Text className='compliance-panel__body'>
         程序代码采用 GPLv3；内置图符分别遵循 Mulberry、ARASAAC 和 CBoard 原始许可，在线候选采用前会显示来源并由照护者确认。
       </Text>
+      <Text className='compliance-panel__body'>
+        下方地址为项目源码入口；正式版本的对应源码、构建说明和许可材料以该版本发布记录为准。
+      </Text>
       {!sourceCodeUrl && (
         <Text className='compliance-panel__warning'>
           当前构建尚未配置公众可访问的源码地址，不可作为正式公开发布版本。
@@ -60,7 +63,7 @@ export default function CompliancePanel() {
           className='compliance-panel__button'
           onClick={copySourceCodeUrl}
         >
-          {sourceCodeUrl ? '复制源码地址' : '源码尚未公开'}
+          {sourceCodeUrl ? '复制项目源码入口' : '源码尚未公开'}
         </Button>
       </View>
     </View>

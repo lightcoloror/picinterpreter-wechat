@@ -32,6 +32,19 @@ function fixture() {
   return { context, pending, busy, notices, closeCalls,
     share: extract('handleShare', context), close: extract('handleClose', context) };
 }
+
+test('display assessment consumes the original and ordered saved sequence instead of image labels', () => {
+  const items=[{id:'synthetic-night',label:'夜晚',image:'/synthetic-night.svg'}];
+  const sequence=[{pictogramId:'synthetic-night',originalToken:'今晚'}];
+  const expected={requiresAssistance:true,unresolvedMeaningItems:[{token:'今晚',explanation:'没有表示今天'}]};
+  const calls=[];
+  const result=extract('meaning',{speechText:'今晚',sequence,items,buildReceiverDisplayMeaningAssessment:(...args)=>{calls.push(args);return expected;}});
+  assert.equal(result,expected);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],'今晚');
+  assert.equal(calls[0][1],sequence);
+  assert.equal(calls[0][2],items);
+});
 const completed = { ok: true, message: '合成分享完成' };
 
 test('segment switching stops old speech, invalidates sharing and never auto-plays', async () => {

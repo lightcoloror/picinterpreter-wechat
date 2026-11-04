@@ -33,13 +33,25 @@ const sessionStore = createCboardSessionStore({
   setStorageSync: (key, value) => Taro.setStorageSync(key, value),
   removeStorageSync: key => Taro.removeStorageSync(key)
 })
+function notifyPersistedIdentityChange() {
+  // A UI listener must not turn a verified credential removal into a failed
+  // logout, nor prevent the other independent invalidation notification.
+  try { clearSavedPhraseUndoSession() } catch (_) {}
+  try { Taro.eventCenter.trigger('care-identity-changed') } catch (_) {}
+}
 export const taroCboardSessionStore = {
   ...sessionStore,
   save(value: Parameters<typeof sessionStore.save>[0]) {
     const previous = sessionStore.load()?.user.id
     const result = sessionStore.save(value)
-    if (previous !== result?.user.id) { clearSavedPhraseUndoSession(); Taro.eventCenter.trigger('care-identity-changed') }
+    // Failed save may either preserve old credentials or clear them during
+    // rollback. Observe the persisted outcome instead of assuming null = logout.
+    if (previous !== sessionStore.load()?.user.id) notifyPersistedIdentityChange()
     return result
   },
-  clear() { clearSavedPhraseUndoSession(); sessionStore.clear(); Taro.eventCenter.trigger('care-identity-changed') }
+  clear() {
+    const cleared = sessionStore.clear()
+    if (cleared) notifyPersistedIdentityChange()
+    return cleared
+  }
 }

@@ -4,6 +4,7 @@ import type { CommunicationRepository } from '@cboard-communication-core/reposit
 import { DEFAULT_BOARD_FIXTURES, DEFAULT_BOARD_TILES } from '../../fixtures/defaultBoard'
 import { createCommunicationManagementService } from './management'
 import { createWechatCommunicationRepository } from '../../platform/communicationRepository'
+import { getCommunicationHistoryImportRoleText } from '@cboard-communication-core/openBoardLogRole'
 
 function createRepository(): CommunicationRepository {
   let savedPhrases: any[] = []
@@ -55,6 +56,34 @@ function createRepository(): CommunicationRepository {
 }
 
 describe('WeChat communication management service', () => {
+  test('actual local adapter preserves imported actor independently of direction through reopen and export', () => {
+    const values = new Map<string, unknown>()
+    const api = { getStorageSync: (key: string) => values.get(key) ?? '',
+      setStorageSync: (key: string, value: unknown) => { values.set(key, value) },
+      removeStorageSync: (key: string) => { values.delete(key) } }
+    const repository = createWechatCommunicationRepository(api)
+    const service = createCommunicationManagementService({ repository, boards: DEFAULT_BOARD_FIXTURES })
+    const log = { format: 'open-board-log-0.1', user_id: 'synthetic-user', source: 'synthetic-interop',
+      sessions: [{ id: 's1', type: 'log', events: [
+        { id: 'e1', type: 'utterance', timestamp: '2026-10-30T01:00:00.000Z', text: '我今晚不回家吃饭',
+          modeling: true, ext_picinterpreter_direction: 'express' },
+        { id: 'e2', type: 'utterance', timestamp: '2026-10-30T01:01:00.000Z', text: '请再说一遍',
+          modeling: false, ext_picinterpreter_direction: 'receive' }
+      ] }] }
+    const imported = service.importHistoryOpenBoardLog(log)
+    expect(imported.addedCount).toBe(2)
+    const reopened = createWechatCommunicationRepository(api)
+    const items = reopened.loadCommunicationHistory()
+    expect(items.find(item => item.direction === 'express')?.openBoardLogRole?.modeling).toBe(true)
+    expect(items.find(item => item.direction === 'receive')?.openBoardLogRole?.modeling).toBe(false)
+    expect(getCommunicationHistoryImportRoleText(items[0])).toContain('方向由文件指定')
+    const next = createCommunicationManagementService({ repository: reopened, boards: DEFAULT_BOARD_FIXTURES })
+    const text = next.exportHistoryOpenBoardLog(), exported = JSON.parse(text.slice(text.indexOf('{')))
+    expect(exported.sessions[0].events.map((event: {modeling: boolean}) => event.modeling)).toEqual([true, false])
+    expect(next.importHistoryOpenBoardLog(log).addedCount).toBe(0)
+    expect(reopened.loadCommunicationHistory()).toEqual(items)
+    expect(items.every(item => item.localOnly === true)).toBe(true)
+  })
   test('history favorite retries a lost write receipt without a second favorite or altered images', () => {
     const values = new Map<string, unknown>([['cboard_communication_saved_phrases', JSON.stringify(Array.from({ length: 99 }, (_, index) => ({
       id: `old-${index}`, sentence: `合成旧句${index}`, output: [], createdAt: index + 1

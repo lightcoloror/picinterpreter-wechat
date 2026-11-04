@@ -122,18 +122,22 @@ export function evaluateReleaseReadiness(config = {}, buildManifest = null) {
     '尚未从未登录窗口确认源码仓库可被公众访问。'
   )
   requireTrue(
+    'correspondingSourceDeliveredConfirmed',
+    '尚未确认发布包对应的完整源码、构建说明与许可材料已有准确获取渠道。'
+  )
+  requireTrue(
     'bundledSymbolLicensesReviewed',
     '尚未逐项确认随包 Mulberry、ARASAAC 与 CBoard 图符许可。'
   )
   requireTrue(
     'cboardSymbolsResolved',
-    '17 张 CBoard 自有图符的逐图许可尚未确认或替换。'
+    '17 张 CBoard 图符的来源、适用许可与署名义务尚未核对。'
   )
 
   if (config.commercialUse === true) {
     requireTrue(
       'arasaacCommercialUseResolved',
-      '商业使用版本尚未取得 ARASAAC 商业许可或替换非商业图符。'
+      'ARASAAC 的实际使用、收费边界与适用许可尚未核对。'
     )
   }
 
@@ -149,7 +153,7 @@ export function evaluateReleaseReadiness(config = {}, buildManifest = null) {
   }
   requireTrue(
     'performanceScanConfirmed',
-    '尚未完成微信开发者工具性能扫描和插件体积复核。'
+    '项目质量门禁尚缺性能扫描和插件体积复核证据；不等同于微信统一要求。'
   )
 
   if (typeof config.publicTrial !== 'boolean') {

@@ -7,6 +7,15 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require('typescript');
 const filename = path.resolve(__dirname, '../src/features/communication/CommunicationPage.tsx');
 const ast = ts.createSourceFile(filename, fs.readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function syntheticOwner(isCurrent = () => true) {
+  const assertCurrent = () => { if (!isCurrent()) throw new Error('合成账号或档案已切换'); };
+  return { isCurrent, assertCurrent, guard(resource) {
+    return new Proxy(resource, { get(target, name) {
+      const value = Reflect.get(target, name);
+      return typeof value === 'function' ? (...args) => { assertCurrent(); return Reflect.apply(value, target, args); } : value;
+    } });
+  } };
+}
 function extract(name, context) {
   let source;
   function visit(node) {
@@ -23,20 +32,30 @@ function extract(name, context) {
 }
 test('unreadable authoritative draft blocks an empty workspace without falling back or writing', () => {
   let reads = 0;
+  const owner = syntheticOwner();
   const context = { createTaroCommunicationRepository: () => ({
     loadCommunicationIdentity: () => ({}), loadCommunicationHistory: () => [],
     loadExpressionDraft() { reads++; throw new Error('synthetic read permission failure'); }
   }) };
-  assert.match(extract('readExpressionStorageError', context)(), /原数据已保留/);
+  assert.match(extract('readExpressionStorageError', context)(owner), /原数据已保留/);
   assert.equal(reads, 1);
   context.createTaroCommunicationRepository = () => ({
     loadCommunicationIdentity: () => ({}), loadCommunicationHistory: () => [], loadExpressionDraft: () => null
   });
-  assert.equal(extract('readExpressionStorageError', context)(), '');
+  assert.equal(extract('readExpressionStorageError', context)(owner), '');
+});
+test('a foreign page cannot construct or read a repository when retrying its storage preflight', () => {
+  let constructions = 0;
+  const read = extract('readExpressionStorageError', {
+    createTaroCommunicationRepository() { constructions++; throw new Error('must not open foreign data'); }
+  });
+  assert.match(read(syntheticOwner(() => false)), /原数据已保留/);
+  assert.equal(constructions, 0);
 });
 test('management navigation retains full in-memory workspace and never writes ID-only recovery', async () => {
   const calls = [];
   const navigate = extract('openManagementPage', {
+    owner: syntheticOwner(),
     Taro: { navigateTo: async value => calls.push(value.url) },
     setConversationNotice: () => {},
     taroCommunicationNavigationIntent: { save() { throw new Error('ID-only draft must not be written'); } }
@@ -50,6 +69,7 @@ test('continue uses the exact ordered draft and only changes local presentation 
   const pendingDraft = { id: 'draft-synthetic', snapshot }, actions = [], restored = [];
   const state = { selectedTiles: snapshot.pipeline.outputSnapshot, pipeline: snapshot.pipeline, restored: true };
   const context = {
+    owner: syntheticOwner(),
     pendingDraft, createExpressionSessionFromDraft(value) { assert.equal(value, snapshot); return state; },
     expressionSessionRef: { current: null }, expressionDispatch: action => actions.push(action),
     setRestoredDraft: value => restored.push(value), setPendingDraft: () => {},
@@ -63,6 +83,7 @@ test('continue uses the exact ordered draft and only changes local presentation 
 test('canceling start-new preserves draft; a late modal cannot discard another profile', async () => {
   let confirmation, scope = 'profile-a', discarded = 0;
   const context = {
+    owner: syntheticOwner(() => scope === 'profile-a'),
     expressionScopeRef: { current: 'profile-a' }, careScopedKey: () => scope,
     Taro: { showModal: () => new Promise(resolve => { confirmation = resolve; }) },
     draftServiceRef: { current: { discard: () => { discarded++; } } }
@@ -76,6 +97,7 @@ test('canceling start-new preserves draft; a late modal cannot discard another p
 test('discard storage failure leaves the pending draft available and reports the problem', async () => {
   const errors = [];
   const context = {
+    owner: syntheticOwner(),
     expressionScopeRef: { current: 'profile-a' }, careScopedKey: () => 'profile-a',
     Taro: { showModal: async () => ({ confirm: true }) },
     draftServiceRef: { current: { discard() { throw new Error('synthetic write failure'); } } },
@@ -85,19 +107,41 @@ test('discard storage failure leaves the pending draft available and reports the
   await extract('discardPendingDraft', context)();
   assert.equal(errors.length, 1);
 });
+test('foreign-scope navigation and continue leave the retained ordered draft untouched', () => {
+  const snapshot = { pipeline: { outputSnapshot: [{ id: 'same', personId: 'person-A' }, { id: 'same', personId: 'person-B' }],
+    candidateSentences: ['合成林安今晚不回家吃饭'] }, rejected: true };
+  const pendingDraft = { id: 'synthetic-A', snapshot }, actions = [];
+  const context = { owner: syntheticOwner(() => false), pendingDraft,
+    expressionSessionRef: { current: snapshot }, expressionDispatch: value => actions.push(value),
+    createExpressionSessionFromDraft() { throw new Error('must not replace the retained draft'); },
+    Taro: { navigateTo() { throw new Error('must not navigate old scope'); } },
+    taroCommunicationNavigationIntent: { save() { throw new Error('must not enqueue old scope'); } }
+  };
+  extract('openManagementPage', context)('phrases');
+  extract('continueDraft', context)();
+  assert.equal(context.expressionSessionRef.current, snapshot);
+  assert.equal(context.pendingDraft, pendingDraft);
+  assert.deepEqual(actions, []);
+  assert.equal(snapshot.rejected, true);
+});
 test('confirm uses shared idempotent service and storage failure cannot pretend success', () => {
-  const calls = [], histories = [];
-  const repositoryRef = { current: { loadCommunicationHistory: () => histories } };
+  const calls = [], histories = [], contexts = [];
+  const conversationContext = { sessionId: 'synthetic-conversation', turns: [] };
+  const repositoryRef = { current: { loadCommunicationHistory: () => histories,
+    loadConversationContext: options => { assert.equal(options.sessionId, conversationContext.sessionId); return conversationContext; } } };
   const record = { id: 'expression_stable', sentence: '合成人甲不喝水', output: [] };
   const context = {
     repositoryRef, draftServiceRef: { current: {
       getCurrent: () => null, confirm: entry => { calls.push(entry); return record; }
-    } }, setHistoryItems: () => {}
+    } }, setHistoryItems: () => {}, conversationSession: { id: conversationContext.sessionId },
+    setConversationContext: value => contexts.push(value)
   };
   assert.equal(extract('appendHistory', context)({ sentence: record.sentence }), record);
   assert.equal(calls.length, 1);
+  assert.deepEqual(contexts, [conversationContext]);
   context.draftServiceRef.current.confirm = () => { throw new Error('synthetic failure'); };
   assert.equal(extract('appendHistory', context)({ sentence: record.sentence }), null);
+  assert.deepEqual(contexts, [conversationContext]);
 });
 
 test('favorite save preserves the precise capacity error for the workspace and only refreshes after success', () => {

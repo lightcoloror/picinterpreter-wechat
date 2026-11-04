@@ -1,3 +1,4 @@
+import './platform/textEncodingCompat'
 import { createElement, Fragment, PropsWithChildren } from 'react'
 
 import PrivacyAuthorizationGate from './features/privacy/PrivacyAuthorizationGate'

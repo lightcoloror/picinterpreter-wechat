@@ -47,9 +47,9 @@ export default function PatientActionButton({
       onClick={onClick}
     >
       {outputIcon ? (
-        <Image className='patient-action-button__icon' src={outputIcons[outputIcon]} mode='aspectFit' />
+        <Image aria-hidden className='patient-action-button__icon' src={outputIcons[outputIcon]} mode='aspectFit' />
       ) : (
-        <Text className='patient-action-button__glyph'>{definition.glyph}</Text>
+        <Text aria-hidden className='patient-action-button__glyph'>{definition.glyph}</Text>
       )}
       <Text className='patient-action-button__label'>
         {definition.label}

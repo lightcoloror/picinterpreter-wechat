@@ -36,11 +36,18 @@ describe('local device data port', () => {
         'picinterpreter-local-device-data-20260719.zip',
         'picinterpreter-picture-library-full-20260719.zip',
         'picinterpreter-tts-current.mp3',
+        'care-' + 'a'.repeat(64) + '.json',
+        'care-' + 'b'.repeat(64) + '.json.tmp',
+        'care-picture-' + 'c'.repeat(64) + '.png',
+        'tuyujia-device-1793526883744.zip',
         '图语家_对话记录_123.txt',
         '图语家_常用语_2026-07-19.json'
       ].every(isGeneratedLocalDataFileName)
     ).toBe(true)
     expect(isGeneratedLocalDataFileName('family-photo.png')).toBe(false)
+    for (const name of ['care-not-a-hash.json', 'care-picture-person.jpg', 'tuyujia-device-not-a-time.zip']) {
+      expect(isGeneratedLocalDataFileName(name)).toBe(false)
+    }
   })
 
   test('deduplicates files and clears storage only after files are removed', async () => {

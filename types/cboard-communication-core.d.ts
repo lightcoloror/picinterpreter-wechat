@@ -8,7 +8,7 @@ declare module '@cboard-communication-core/careDevicePreferences' {
     legacySpeechPending?: () => boolean
     scoped?: () => boolean
     scope?: () => string
-  }): { load(): CommunicationPreferences; save(value: CommunicationPreferences): CommunicationPreferences; update(changes: Partial<CommunicationPreferences>): CommunicationPreferences }
+    }): { load(): CommunicationPreferences; save(value: CommunicationPreferences): CommunicationPreferences; update(changes: Partial<CommunicationPreferences>): CommunicationPreferences; canRestorePatientDefaults(): boolean; restorePatientDefaults(): CommunicationPreferences }
 }
 declare module '@cboard-communication-core/pictogramAttribution' {
   export interface PictogramAttribution {
@@ -644,6 +644,8 @@ declare module '@cboard-communication-core/receiverPipeline' {
     unresolvedMeaningItems: Array<{itemId: string | null; token: string; role: string; reason: string; explanation?: string; sourceSpan: ReceiverReviewItem['sourceSpan'] | null}>
   }
 
+  export function buildReceiverDisplayMeaningAssessment(inputText: string, sequence: ReceiverHistoryEntry['pictogramSequence'], output: CommunicationOutputItem[]): ReturnType<typeof buildReceiverMeaningAssessment> & { alignmentReliable: boolean }
+
   export interface ReceiverHistoryEntry {
     repairOfRecordId?: string
     repairSourceSessionId?: string
@@ -1163,6 +1165,12 @@ declare module '@cboard-communication-core/repository' {
   export const COMMUNICATION_REPOSITORY_SCHEMA_VERSION: number
 
   export interface CommunicationHistoryEntry {
+    localOnly?: boolean
+    importSource?: 'open-board-log'
+    openBoardLogRole?: {
+      modeling: boolean
+      directionSource: 'extension' | 'compatibility'
+    }
     repairOfRecordId?: string
     repairSourceSessionId?: string
     contractVersion?: number
@@ -1444,6 +1452,15 @@ declare module '@cboard-communication-core/cboardConceptProfiles' {
 declare module '@cboard-communication-core/segmentation' {
   export function parseCommunicationSegmentationInput(value: string): string[]
   export function formatCommunicationSegmentation(segments: string[]): string
+}
+
+declare module '@cboard-communication-core/openBoardLogRole' {
+  import type { CommunicationHistoryEntry } from '@cboard-communication-core/repository'
+  export function getCommunicationHistoryImportRoleText(entry: CommunicationHistoryEntry): string
+  export function normalizeOpenBoardLogRole(entry: unknown): {
+    modeling: boolean
+    directionSource: 'extension' | 'compatibility'
+  } | null
 }
 
 declare module '@cboard-communication-core/serviceReadiness' {

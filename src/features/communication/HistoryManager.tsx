@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { getCommunicationHistoryImportRoleText } from '@cboard-communication-core/openBoardLogRole'
 import { Button, Input, Text, View } from '@tarojs/components'
 import {
   CANDIDATE_FEEDBACK,
@@ -347,6 +348,9 @@ export default function HistoryManager({
                   <Text className='history-row__revision'>
                     标准日志导入 · 仅本机
                   </Text>
+                )}
+                {!!getCommunicationHistoryImportRoleText(item) && (
+                  <Text className='history-row__revision'>{getCommunicationHistoryImportRoleText(item)}</Text>
                 )}
                 {!!displayItem.receiverHistoryRevision && (
                   <Text className='history-row__revision'>已有照护者图片修正</Text>

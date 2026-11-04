@@ -28,6 +28,7 @@ describe('release evidence', () => {
       sourceRevision: 'revision-1',
       releaseChannel: 'production',
       cloudFeatures: false,
+      privateCloudBackup: false,
       aiFeatures: false,
       textAiFeatures: false,
       ocr: false,
@@ -86,15 +87,16 @@ APP_SECRET=must-not-appear
     writeFileSync(path.join(root, 'app.json'), '{}')
     writeFileSync(path.join(root, 'app.js'), 'built')
     writeFeatureManifest(root, { cloudFeatures: true, aiFeatures: true })
-    const envFileSettings = parseSafeProductionSettings('TARO_APP_ENABLE_CLOUD_FEATURES=false\nTARO_APP_ENABLE_AI_FEATURES=false')
+    const envFileSettings = parseSafeProductionSettings('TARO_APP_ENABLE_CLOUD_FEATURES=false\nTARO_APP_ENABLE_AI_FEATURES=false\nTARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP=true')
     const inspected = inspectBuiltFeatureManifest(root, 'revision-1')
 
-    expect(RELEASE_CAPABILITY_KEYS).toHaveLength(10)
+    expect(RELEASE_CAPABILITY_KEYS).toContain('privateCloudBackup')
     expect(inspected.valid).toBe(true)
-    expect(inspected.capabilities).toMatchObject({ cloudFeatures: true, aiFeatures: true })
+    expect(inspected.capabilities).toMatchObject({ cloudFeatures: true, aiFeatures: true, privateCloudBackup: false })
     expect(envFileSettings).toMatchObject({
       TARO_APP_ENABLE_CLOUD_FEATURES: 'false',
-      TARO_APP_ENABLE_AI_FEATURES: 'false'
+      TARO_APP_ENABLE_AI_FEATURES: 'false',
+      TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP: 'true'
     })
   })
 

@@ -4,7 +4,7 @@ import { DEFAULT_BOARD_FIXTURES } from '../../fixtures/defaultBoard'
 import { verifyTaroLocalImage } from '../../platform/taroLocalImageVerification'
 import { receiverDraftContentSignature } from '@cboard-communication-core/receiverDraftPersistence'
 import { useEffect, useRef, useState } from 'react'
-import { useDidHide } from '@tarojs/taro'
+import { useDidHide, useDidShow } from '@tarojs/taro'
 import { Button, Switch, Text, Textarea, View } from '@tarojs/components'
 import {
   applyCommunicationAiResegmentation,
@@ -240,6 +240,7 @@ export default function ReceiverWorkspace({
     useRef<ReturnType<typeof setTimeout> | null>(null)
   const aiGenerationRef = useRef(0)
   const aiPendingRef = useRef(false)
+  const pageActiveRef = useRef(true)
   const textAi = useTaroTextAiAvailability()
   const dialectGenerationRef = useRef(0)
   const dialectAudioGenerationRef = useRef(0)
@@ -285,7 +286,7 @@ export default function ReceiverWorkspace({
     aiPendingRef.current = false
     setIsAiResegmenting(false)
     setPendingAiSuggestion(null)
-    wechatSpeechPort.stop()
+    if (pageActiveRef.current) wechatSpeechPort.stop()
   }
   const cancelHiddenRecognition = () => {
     if (isListening || isDialectNormalizing || dialectAudioPhase !== 'idle') {
@@ -295,8 +296,10 @@ export default function ReceiverWorkspace({
     dialectGenerationRef.current += 1
     dialectAudioGenerationRef.current += 1
     clearRecognitionActivity()
-    wechatRecognitionPort.cancel()
-    taroDialectAudioRecognitionPort.cancel()
+    if (pageActiveRef.current) {
+      wechatRecognitionPort.cancel()
+      taroDialectAudioRecognitionPort.cancel()
+    }
     setIsListening(false)
     setIsDialectNormalizing(false)
     setDialectAudioConsent(false)
@@ -307,7 +310,9 @@ export default function ReceiverWorkspace({
     cancelHiddenRecognition()
     assistanceRef.current = null
     setAssistanceRequest(null)
+    pageActiveRef.current = false
   })
+  useDidShow(() => { pageActiveRef.current = true })
   useEffect(() => {
     invalidateTextAi()
     cancelHiddenRecognition()
@@ -317,6 +322,8 @@ export default function ReceiverWorkspace({
 
   useEffect(
     () => () => {
+      const wasActive = pageActiveRef.current
+      pageActiveRef.current = false
       recognitionGenerationRef.current += 1
       aiGenerationRef.current += 1
       dialectGenerationRef.current += 1
@@ -325,9 +332,11 @@ export default function ReceiverWorkspace({
         clearTimeout(recognitionActivityTimerRef.current)
         recognitionActivityTimerRef.current = null
       }
-      wechatRecognitionPort.cancel()
-      wechatSpeechPort.stop()
-      taroDialectAudioRecognitionPort.cancel()
+      if (wasActive) {
+        wechatRecognitionPort.cancel()
+        wechatSpeechPort.stop()
+        taroDialectAudioRecognitionPort.cancel()
+      }
     },
     []
   )
@@ -1147,6 +1156,7 @@ export default function ReceiverWorkspace({
             />}
           </View>
         </View>}
+        <Text id='receiver-original-label' className='segmentation-editor__title'>对方的原话</Text>
         <Textarea
           id='receiver-input'
           className='receiver-textarea'
@@ -1389,7 +1399,7 @@ export default function ReceiverWorkspace({
 
           <View className='segmentation-editor'>
             <View className='segmentation-editor__heading'>
-              <Text className='segmentation-editor__title'>分词结果（可修改）</Text>
+              <Text id='receiver-segmentation-label' className='segmentation-editor__title'>分词结果（可修改）</Text>
               <Text className='segmentation-editor__hint'>用 / 分开词语；引号内的标点和空白属于原文，请保留。删掉词语之间的分隔符可合并词语。</Text>
             </View>
             <Textarea

@@ -17,6 +17,69 @@ function createHarness(initial: Record<string, unknown> = {}) {
 }
 
 describe('cboardSessionStore', () => {
+  test('does not claim login persisted when storage silently drops writes', () => {
+    const h = createHarness()
+    h.storage.setStorageSync.mockImplementation(() => undefined)
+    expect(h.store.save({ token: 'synthetic-token', user: { id: 'synthetic-user', name: '合成甲', email: 'synthetic@example.test' } })).toBeNull()
+  })
+
+  test('readback must verify both new session and compatibility token', () => {
+    const h = createHarness()
+    h.storage.setStorageSync.mockImplementation((key, value) => {
+      if (key !== CBOARD_AUTH_TOKEN_STORAGE_KEY) h.values.set(key, value)
+    })
+    expect(h.store.save({ token: 'new-token', user: { id: 'synthetic-user', name: '合成甲', email: 'synthetic@example.test' } })).toBeNull()
+  })
+
+  test('readback failure after login cannot become success', () => {
+    const h = createHarness()
+    h.storage.getStorageSync.mockImplementation(() => { throw Error('synthetic read failure') })
+    expect(h.store.save({ token: 'new-token', user: { id: 'synthetic-user', name: '合成甲', email: 'synthetic@example.test' } })).toBeNull()
+  })
+
+  test('logout reports false when session removal fails or is silently dropped', () => {
+    for (const throws of [true, false]) {
+      const h = createHarness({ [CBOARD_ACCOUNT_SESSION_STORAGE_KEY]: JSON.stringify({ token: 'synthetic-token', user: {id:'synthetic-user'} }), [CBOARD_AUTH_TOKEN_STORAGE_KEY]: 'synthetic-token', unrelated: 'keep' })
+      h.storage.removeStorageSync.mockImplementation(key => {
+        if (key === CBOARD_ACCOUNT_SESSION_STORAGE_KEY) { if (throws) throw Error('synthetic lock'); return }
+        h.values.delete(key)
+      })
+      h.storage.setStorageSync.mockImplementation(() => { throw Error('synthetic write lock') })
+      expect(h.store.clear()).toBe(false)
+      expect(h.values.get('unrelated')).toBe('keep')
+      expect(h.store.load()?.token).toBe('synthetic-token')
+    }
+  })
+
+  test('a failed remove can erase both credentials through the same empty-valued keys', () => {
+    const h = createHarness({[CBOARD_ACCOUNT_SESSION_STORAGE_KEY]:JSON.stringify({token:'synthetic-token'}),[CBOARD_AUTH_TOKEN_STORAGE_KEY]:'synthetic-token'})
+    h.storage.removeStorageSync.mockImplementation(() => { throw Error('synthetic remove failure') })
+    expect(h.store.clear()).toBe(true)
+    expect(h.store.load()).toBeNull()
+    expect(h.values.get(CBOARD_ACCOUNT_SESSION_STORAGE_KEY)).toBe('')
+    expect(h.values.get(CBOARD_AUTH_TOKEN_STORAGE_KEY)).toBe('')
+  })
+
+  test('a locked legacy token is reported as an unconfirmed logout', () => {
+    const h = createHarness({[CBOARD_ACCOUNT_SESSION_STORAGE_KEY]:JSON.stringify({token:'synthetic-token'}),[CBOARD_AUTH_TOKEN_STORAGE_KEY]:'synthetic-token'})
+    h.storage.removeStorageSync.mockImplementation(key => { if (key===CBOARD_AUTH_TOKEN_STORAGE_KEY) throw Error('synthetic remove lock'); h.values.delete(key) })
+    h.storage.setStorageSync.mockImplementation((key,value) => { if(key===CBOARD_AUTH_TOKEN_STORAGE_KEY)throw Error('synthetic write lock');h.values.set(key,value) })
+    expect(h.store.clear()).toBe(false)
+    expect(h.store.load()?.token).toBe('synthetic-token')
+  })
+
+  test('logout succeeds only after both keys are absent, including idempotent retry', () => {
+    const h = createHarness({[CBOARD_ACCOUNT_SESSION_STORAGE_KEY]: JSON.stringify({token:'synthetic-token'}),[CBOARD_AUTH_TOKEN_STORAGE_KEY]:'synthetic-token'})
+    expect(h.store.clear()).toBe(true)
+    expect(h.store.clear()).toBe(true)
+    expect(h.store.load()).toBeNull()
+  })
+
+  test('logout cannot report confirmed removal when readback fails', () => {
+    const h = createHarness()
+    h.storage.getStorageSync.mockImplementation(() => { throw Error('synthetic read failure') })
+    expect(h.store.clear()).toBe(false)
+  })
   test('persists only the normalized session and compatibility token', () => {
     const harness = createHarness()
     const saved = harness.store.save({

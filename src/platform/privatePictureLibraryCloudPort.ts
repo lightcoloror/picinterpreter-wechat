@@ -1,4 +1,6 @@
 export const PRIVATE_PICTURE_LIBRARY_MAX_BYTES = 20 * 1024 * 1024
+export const PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE =
+  '本版本暂未开放私有云备份。可使用本机 ZIP 导出和恢复。'
 
 export interface PrivatePictureLibraryMetadata {
   format:
@@ -34,6 +36,7 @@ export interface PrivatePictureLibraryCloudPort {
 
 export interface PrivatePictureLibraryCloudDependencies {
   apiBaseUrl: string
+  unavailableMessage?: string
   getAuthToken: () => string
   request: (options: {
     url: string
@@ -195,7 +198,8 @@ function createPrivateArchiveCloudPort(
     if (!configured) {
       return {
         ok: false as const,
-        message: '尚未配置 cboard-api 地址，本机 ZIP 备份仍可正常使用。'
+        message: dependencies.unavailableMessage ||
+          '尚未配置 cboard-api 地址，本机 ZIP 备份仍可正常使用。'
       }
     }
     const token = String(dependencies.getAuthToken() || '').trim()

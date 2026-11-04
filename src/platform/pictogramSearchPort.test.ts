@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 
 import { createPictogramSearchPort, resolveTrustedImageUrl } from './pictogramSearchPort'
+import { buildPictogramSemantics, isPictogramSemanticMatchAllowed, PICTOGRAM_SEMANTICS_VERSION } from '@cboard-communication-core/pictogramSemantics'
 
 test('cached preview uses the same API mount as downloads', () => {
   const base = 'https://api.example.test/api/'
@@ -72,6 +73,90 @@ function createHarness(apiBaseUrl = 'https://api.example.test') {
 }
 
 describe('pictogramSearchPort', () => {
+  function oldReturnCandidate(id = '29714', label = 'return') {
+    return {
+      ...apiPictogram,
+      id: `runtime_arasaac_${id}`,
+      imageUrl: `/pictograms/arasaac/${id}/image`,
+      label,
+      labels: { zh: [], en: [label, ...(label === 'return' ? ['come back'] : [])] },
+      source: { ...apiPictogram.source, originalId: id, sourceUrl: `https://arasaac.org/pictograms/${id}` },
+      semantics: {
+        ...buildPictogramSemantics({ token: '回家', query: label, provider: 'arasaac', originalId: id,
+          locale: 'en', sourceLabels: [label, ...(label === 'return' ? ['come back'] : [])] }),
+        mappingVersion: '2026-10-18.1'
+      }
+    }
+  }
+
+  test('rechecks known server mapping against source identity and keeps manual review', async () => {
+    const h = createHarness()
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [
+      { token: '回家', pictogram: oldReturnCandidate('16805', 'arrive') },
+      { token: '回家', pictogram: oldReturnCandidate() }
+    ] } })
+    const result = await h.port.search(['回家'])
+    expect(result.value?.map(item => item.pictogram.source.originalId)).toEqual(['29714', '16805'])
+    expect(result.value?.map(item => item.pictogram.semantics?.candidateMatch)).toEqual(['strong', 'approximate'])
+    expect(result.value?.every(item => item.pictogram.semantics?.mappingVersion === PICTOGRAM_SEMANTICS_VERSION && item.pictogram.semantics.requiresReview)).toBe(true)
+    expect(h.downloadFile).not.toHaveBeenCalled()
+  })
+
+  test.each(['2099-01-01.1', 'unknown', ''])('does not migrate unrecognized mapping %s', async mappingVersion => {
+    const h = createHarness(); const candidate = oldReturnCandidate()
+    candidate.semantics.mappingVersion = mappingVersion
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [{ token: '回家', pictogram: candidate }] } })
+    const result = await h.port.search(['回家'])
+    expect(result.value).toEqual([])
+    expect(result.message).toContain('未通过')
+    expect(result.message).not.toContain('没有找到')
+  })
+
+  test.each([
+    ['invalid schema', (p: any) => { p.semantics.schemaVersion = 2 }],
+    ['null schema', (p: any) => { p.semantics = null }],
+    ['array schema', (p: any) => { p.semantics = [] }],
+    ['different original query', (p: any) => { p.semantics.queryText = '离家' }],
+    ['explicit conflict', (p: any) => { p.semantics.relation = 'conflict' }],
+    ['empty source labels', (p: any) => { p.semantics.sourceLabels = [] }],
+    ['conflicting source labels', (p: any) => { p.semantics.sourceLabels = ['leave home']; p.labels.en = ['leave home'] }],
+    ['source labels disagree', (p: any) => { p.labels.en = ['apple'] }],
+    ['source identity disagrees with image', (p: any) => { p.source.originalId = '123' }]
+  ])('rejects %s instead of downgrading it into a legacy candidate', async (_name, change) => {
+    const h = createHarness(); const candidate = oldReturnCandidate(); change(candidate)
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [{ token: '回家', pictogram: candidate }] } })
+    expect((await h.port.search(['回家'])).value).toEqual([])
+  })
+
+  test('even an audited ID remains review-required after known-version migration', async () => {
+    const h = createHarness(); const candidate = oldReturnCandidate('37828', 'quiet')
+    candidate.semantics = { ...buildPictogramSemantics({ token: '安静', provider: 'arasaac', originalId: '37828', locale: 'en', sourceLabels: ['quiet'] }), mappingVersion: '2026-10-18.1' }
+    expect(candidate.semantics.requiresReview).toBe(false)
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [{ token: '安静', pictogram: candidate }] } })
+    const result = (await h.port.search(['安静'])).value![0]
+    expect(result.pictogram.semantics?.requiresReview).toBe(true)
+    expect(isPictogramSemanticMatchAllowed('安静', result.pictogram.semantics)).toBe(false)
+  })
+
+  test('forged old ranking evidence cannot promote an unrelated source', async () => {
+    const h = createHarness(); const candidate = oldReturnCandidate('123', 'apple')
+    Object.assign(candidate.semantics, { conceptId: 'aac:go-home', candidateMatch: 'strong', candidateEvidence: 'arasaac:29714:2026-10-14', relation: 'reviewed', requiresReview: false })
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [{ token: '回家', pictogram: candidate }] } })
+    expect((await h.port.search(['回家'])).value).toEqual([])
+  })
+
+  test('does not migrate a stored cache item outside the fresh search boundary', async () => {
+    const h = createHarness(); const candidate = oldReturnCandidate()
+    const cached = await h.port.cache({ ...candidate, vocalization: candidate.label, image: 'https://api.example.test'+candidate.imageUrl, backgroundColor: '#ffffff', source: { ...candidate.source, repoKey: null } })
+    expect(cached.value?.semantics?.mappingVersion).toBe('2026-10-18.1')
+  })
+
+  test('keeps current mapping and original reviewed constraint', async () => {
+    const h = createHarness(); const candidate = oldReturnCandidate()
+    candidate.semantics.mappingVersion = PICTOGRAM_SEMANTICS_VERSION
+    h.request.mockResolvedValue({ statusCode: 200, data: { results: [{ token: '回家', pictogram: candidate }] } })
+    expect((await h.port.search(['回家'])).value?.[0].pictogram.semantics?.candidateMatch).toBe('strong')
+  })
   test.each([
     '/pictograms/arasaac/123/image',
     'https://api.example.test/pictograms/arasaac/123/image',

@@ -20,7 +20,7 @@ const projectRoot = path.resolve(
 )
 
 export const RELEASE_CAPABILITY_KEYS = [
-  'releaseChannel', 'cloudFeatures', 'aiFeatures', 'textAiFeatures', 'ocr',
+  'releaseChannel', 'cloudFeatures', 'privateCloudBackup', 'aiFeatures', 'textAiFeatures', 'ocr',
   'onlinePictograms', 'dialectAsr', 'careCollaboration',
   'accountClosure', 'publicTrial'
 ]
@@ -163,7 +163,9 @@ export function parseSafeProductionSettings(source) {
   const allowed = new Set([
     'TARO_APP_RELEASE_CHANNEL',
     'TARO_APP_ENABLE_CLOUD_FEATURES',
+    'TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP',
     'TARO_APP_ENABLE_AI_FEATURES',
+    'TARO_APP_ENABLE_TEXT_AI_FEATURES',
     'TARO_APP_ENABLE_OCR',
     'TARO_APP_ENABLE_ONLINE_PICTOGRAMS',
     'TARO_APP_ENABLE_DIALECT_ASR',

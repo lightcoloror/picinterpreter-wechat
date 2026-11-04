@@ -13,12 +13,14 @@ export function createPrivacyAuthorizationQueue(
   return {
     enqueue(resolve: PrivacyAuthorizationResolver) {
       pendingResolvers.add(resolve)
+      // Exposure may synchronously settle the request. Publish pending first so
+      // its final decision cannot be overwritten by a late pending=true.
+      onPendingChange(true)
       try {
         resolve({ event: 'exposureAuthorization' })
       } catch {
         // A failed exposure report must not discard the blocked privacy call.
       }
-      onPendingChange(true)
     },
 
     settle(
@@ -26,15 +28,20 @@ export function createPrivacyAuthorizationQueue(
       buttonId?: string
     ) {
       const resolvers = [...pendingResolvers]
+      if (resolvers.length === 0) return
       pendingResolvers.clear()
       onPendingChange(false)
 
       resolvers.forEach(resolve => {
-        resolve(
-          decision === 'agree'
-            ? { event: 'agree', buttonId }
-            : { event: 'disagree' }
-        )
+        try {
+          resolve(
+            decision === 'agree'
+              ? { event: 'agree', buttonId }
+              : { event: 'disagree' }
+          )
+        } catch {
+          // A stale platform callback must not strand other pending requests.
+        }
       })
     },
 

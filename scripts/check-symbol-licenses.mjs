@@ -116,10 +116,10 @@ if (process.argv.includes('--write-inventory')) {
       {
         version: 1,
         generatedFrom: 'src/generated/cboardDefaultBoards.json',
-        intent: '逐图卡定位正式发布前必须取得许可或替换的内置图符。',
+        intent: '逐图卡保留来源、适用许可与发布核对状态。',
         decision:
-          'Mulberry 可在履行署名和同方式共享后使用；ARASAAC 与 CBoard 待处理项在批准前阻断正式发布。',
-        reason: '公司主体发布可能构成商业使用，不能把非商业或不明确许可当作已批准。',
+          '按 symbol-release-review.json 的实际证据与条件检查；未完成项保留，已有来源不重复记为缺失。',
+        reason: '代码许可、不同图库条件及实际使用范围分别核对；公司主体或收费本身不自动证明许可违反。',
         evidence: counts,
         effectiveScope: `微信小程序随包的 ${boards.length} 个默认板和 ${inventory.length} 个图卡。`,
         items: inventory

@@ -49,6 +49,7 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
     releaseChannel: envValue('TARO_APP_RELEASE_CHANNEL'),
     apiBaseUrl: envValue('TARO_APP_API_BASE_URL'),
     enableCloudFeatures: envValue('TARO_APP_ENABLE_CLOUD_FEATURES'),
+    enablePrivateCloudBackup: envValue('TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP'),
     enableAiFeatures: envValue('TARO_APP_ENABLE_AI_FEATURES'),
     enableTextAiFeatures: envValue('TARO_APP_ENABLE_TEXT_AI_FEATURES'),
     enableOcr: envValue('TARO_APP_ENABLE_OCR'),
@@ -81,7 +82,7 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
         '../../cboard/src/common/communicationSupport'
       )
     },
-    plugins: ["@tarojs/plugin-generator"],
+    plugins: ["@tarojs/plugin-generator", path.resolve(__dirname, "nativeAccessibilityPlugin.cjs")],
     defineConstants: {
       'process.env.TARO_APP_SUPPORT_URL': JSON.stringify(envValue('TARO_APP_SUPPORT_URL')),
       'process.env.TARO_APP_SUPPORT_EMAIL': JSON.stringify(envValue('TARO_APP_SUPPORT_EMAIL')),
@@ -97,6 +98,9 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
       ),
       'process.env.TARO_APP_ENABLE_CLOUD_FEATURES': JSON.stringify(
         envValue('TARO_APP_ENABLE_CLOUD_FEATURES')
+      ),
+      'process.env.TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP': JSON.stringify(
+        envValue('TARO_APP_ENABLE_PRIVATE_CLOUD_BACKUP')
       ),
       'process.env.TARO_APP_ENABLE_AI_FEATURES': JSON.stringify(
         process.env.TARO_APP_ENABLE_AI_FEATURES || ''
@@ -163,6 +167,15 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
           .options({ babelrc: false, configFile: false,
             plugins: [require.resolve('@babel/plugin-transform-optional-chaining'), require.resolve('@babel/plugin-transform-nullish-coalescing-operator')],
             presets: [[require.resolve('babel-preset-taro'), { framework: 'react', ts: false, compiler: 'webpack5' }]] })
+
+        // Android WeChat may reject Unicode property escapes while parsing shared code.
+        // Compile the two segmentation regexes without changing their Unicode semantics.
+        chain.module.rule('shared-segmentation-regex-compat')
+          .test(/segmentation\.js$/)
+          .include.add(path.resolve(__dirname, '../../cboard/src/common/communicationSupport')).end()
+          .use('babel-loader').loader(require.resolve('babel-loader'))
+          .options({ babelrc: false, configFile: false,
+            plugins: [[require.resolve('@babel/plugin-transform-unicode-property-regex'), { useUnicodeFlag: false }]] })
 
         if (shouldAnalyzeWeappBundle) {
           chain.plugin('weapp-bundle-analyzer').use(BundleAnalyzerPlugin, [{

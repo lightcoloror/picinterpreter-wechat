@@ -28,6 +28,8 @@ import {
 import type {
   PrivatePictureLibraryMetadata
 } from '../../../../platform/privatePictureLibraryCloudPort'
+import { PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE } from '../../../../platform/privatePictureLibraryCloudPort'
+import { runtimeCapabilities } from '../../../../config/runtimeCapabilities'
 import { createPictureLibraryBackupService } from '../../pictureLibraryBackupService'
 import './index.css'
 import AccountClosurePanel from '../../AccountClosurePanel'
@@ -39,6 +41,7 @@ const backupService = createPictureLibraryBackupService({
   archivePort: taroPictureLibraryArchivePort,
   localDeviceDataPort: taroLocalDeviceDataPort
 })
+const privateCloudBackupAvailable = runtimeCapabilities.privateCloudBackup
 
 function formatCloudDate(value: number) {
   const date = new Date(value)
@@ -128,6 +131,12 @@ export default function PictureLibraryBackupPage() {
     setBusy(null)
   }
 
+  const allowPrivateCloudBackup = () => {
+    if (privateCloudBackupAvailable) return true
+    finish({ ok: false, message: PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE })
+    return false
+  }
+
   const exportArchive = async () => {
     if (busy) return
     setBusy('export')
@@ -193,6 +202,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const uploadPrivateLibrary = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     if (!completePrivateLibraryPassphraseValidation.ok) {
       finish({
@@ -261,6 +271,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const downloadPrivateLibrary = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     if (!privateLibraryPassphraseValidation.ok) {
       finish({
@@ -366,6 +377,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const deletePrivateLibrary = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     const session = taroCboardSessionStore.load()
     setAccountSession(session)
@@ -397,6 +409,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const uploadPrivateDeviceData = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     if (!completePassphraseValidation.ok) {
       finish({
@@ -455,6 +468,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const downloadPrivateDeviceData = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     if (!passphraseValidation.ok) {
       finish({ ok: false, message: passphraseValidation.message })
@@ -566,6 +580,7 @@ export default function PictureLibraryBackupPage() {
   }
 
   const deletePrivateDeviceData = async () => {
+    if (!allowPrivateCloudBackup()) return
     if (busy) return
     const session = taroCboardSessionStore.load()
     setAccountSession(session)
@@ -852,6 +867,7 @@ export default function PictureLibraryBackupPage() {
         </View>
       </View>
 
+      {privateCloudBackupAvailable ? <>
       <View className='library-backup-card library-backup-card--cloud'>
         <Text className='library-backup-card__index'>05</Text>
         <Text className='library-backup-card__title'>
@@ -1059,6 +1075,15 @@ export default function PictureLibraryBackupPage() {
           </Button>
         </View>
       </View>
+
+      </> : (
+        <View id='private-cloud-backup-unavailable' className='library-backup-card'>
+          <Text className='library-backup-card__title'>私有云备份暂未开放</Text>
+          <Text className='library-backup-card__hint'>
+            {PRIVATE_CLOUD_BACKUP_UNAVAILABLE_MESSAGE}
+          </Text>
+        </View>
+      )}
 
       {progress && (
         <View className='library-backup-progress'>

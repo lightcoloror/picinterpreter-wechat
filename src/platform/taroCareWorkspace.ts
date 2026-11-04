@@ -1,8 +1,8 @@
 import { createTaroFavoriteStateStore } from './taroFavoriteLocalFileStorage'
 import { assertCommunicationRepositorySchemaReadable } from '@cboard-communication-core/repository'
 import { createWechatKeyValueStore } from '@cboard-communication-core/adapters/wechatStorage'
-import Taro from '@tarojs/taro'
-import { useEffect, useRef } from 'react'
+import Taro, { useDidHide, useDidShow } from '@tarojs/taro'
+import { useEffect, useMemo, useRef } from 'react'
 import { createCareSync } from '@cboard-communication-core/careSync'
 import { projectCareBoards, queueCareBoards } from '@cboard-communication-core/careProjection'
 import { encodeCareMedia, decodeCareMedia } from '@cboard-communication-core/careMediaValues'
@@ -23,9 +23,11 @@ import { configureCareCloudSync } from './communicationCloudSync'
 import { taroPictogramOrderingStore } from './taroPictogramOrderingStore'
 import { careBuiltinImages } from './taroCareBuiltinImages'
 import { assertCareAiRequestScope } from './taroCommunicationAiPort'
+import { assertCareOperation, captureCareOperation } from '@cboard-communication-core/careOperationContext'
+import { createCarePageOperationContext } from './carePageOperationContext'
 
-let active: { key: string; engine: ReturnType<typeof createCareSync> } | null = null
-let pending: Promise<void> | null = null
+let active: { key: string; engine: ReturnType<typeof createCareSync>; current: () => boolean } | null = null
+let pending: { promise: Promise<void>; current: () => boolean } | null = null
 let stopWatch: (() => void) | null = null
 function assertCurrentSchemaReadable() {
   assertCommunicationRepositorySchemaReadable(createWechatKeyValueStore({
@@ -127,25 +129,37 @@ function project(
   Taro.eventCenter.trigger('care-content-changed')
 }
 export async function synchronizeCareWorkspace(options: { localOnly?: boolean; automatic?: boolean } = {}) {
-  if (pending) {
-    if (!options.localOnly) return pending
-    // A network failure must not prevent the final local queue flush for export.
-    await pending.catch(() => undefined)
-    return synchronizeCareWorkspace(options)
-  }
   const context = currentCareContext()
   if (!context?.profileId) return
-  assertCurrentSchemaReadable()
   const key = careScopedKey('workspace')
+  const current = captureCareOperation({ identity: runtime.identity,
+    isCurrent: () => careScopedKey('workspace') === key })
+  if (pending?.current()) {
+    if (!options.localOnly) return pending.promise
+    // A network failure must not prevent the final local queue flush for export.
+    await pending.promise.catch(() => undefined)
+    // Waiting does not authorize the old caller to operate on a newly selected
+    // profile, login session, or post-cleanup workspace.
+    assertCareOperation(current)
+    return synchronizeCareWorkspace(options)
+  }
+  assertCurrentSchemaReadable()
   const scoped = (suffix: string) => key.slice(0, -'workspace'.length) + suffix
-  pending = (async () => {
-    if (!active || active.key !== key) {
+  // An obsolete request must not block a new explicit selection. Keep a distinct
+  // handle so its eventual finally cannot release the newer operation's lock.
+  const job = { current, promise: Promise.resolve() }
+  job.promise = Promise.resolve().then(async () => {
+    assertCareOperation(current)
+    let entry = active
+    if (!entry || entry.key !== key || !entry.current()) {
       const engine = createCareSync({ ...context, storage: runtime.storage, request: runtime.request, newId: runtime.newId,
-        personalFavorites: true, currentAccount: () => currentCareContext()?.accountId, changed: () => undefined })
-      active = { key, engine }
+        personalFavorites: true, currentAccount: () => current() ? context.accountId : undefined, changed: () => undefined })
+      entry = { key, engine, current }
+      active = entry
       await engine.init()
+      assertCareOperation(current)
     }
-    const engine = active.engine
+    const engine = entry.engine
     let projectAfterSync = true
     try {
       const favoriteStore = createTaroFavoriteStateStore()
@@ -156,6 +170,7 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
       const raw = Taro.getStorageSync(scoped('care-pending-boards'))
       if (raw) {
         await queueCareBoards(engine, JSON.parse(String(raw)), readImage)
+        assertCareOperation(current)
         if (Taro.getStorageSync(scoped('care-pending-boards')) === raw) Taro.removeStorageSync(scoped('care-pending-boards'))
       }
       if (favorites) {
@@ -170,6 +185,7 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
           // Keep an existing engine tombstone authoritative for unchanged data.
           if (old && original && sameCareFavoriteContent(original, item)) continue
           const value = await encodeCareMedia(item, engine, readImage)
+          assertCareOperation(current)
           if (!old || JSON.stringify(old.value) !== JSON.stringify(value)) await engine.edit(kind, item.id, value)
         }
         const ids = new Set(items.map((item: any) => item.id))
@@ -177,6 +193,7 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
         // Verify the existing sync engine's persisted receipt before releasing
         // the source packet. A queued in-memory edit is not a durable handoff.
         const receipt = await runtime.storage.get(`care-v1:${context.accountId}:${context.familyId}:${context.profileId}`)
+        assertCareOperation(current)
         if (!receipt || JSON.stringify(JSON.parse(receipt)) !== JSON.stringify(engine.archive())) {
           throw new Error('收藏已保存到本机，同步待办交接尚未核对，请稍后重试同步。')
         }
@@ -188,7 +205,9 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
       const prefs = Taro.getStorageSync(prefKey)
       if (prefs) {
         const value = { value: await encodeCareMedia(JSON.parse(String(prefs)), engine, readImage) }
+        assertCareOperation(current)
         if (JSON.stringify(engine.view().resources['preference:personalImagePreferences']?.value) !== JSON.stringify(value)) await engine.edit('preference', 'personalImagePreferences', value)
+        assertCareOperation(current)
         if (Taro.getStorageSync(prefKey) === prefs) Taro.removeStorageSync(prefKey)
       }
       const orderKey = scoped('care-pending-ordering')
@@ -200,6 +219,7 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
           // cells or silently turn their dense ID list into a different order.
           if (board && !board.deleted && !board.value.layout?.cells && JSON.stringify(board.value.tileIds) !== JSON.stringify(tileIds)) await engine.edit('board', id, { ...board.value, tileIds })
         }
+        assertCareOperation(current)
         if (Taro.getStorageSync(orderKey) === order) Taro.removeStorageSync(orderKey)
       }
       const rateKey = scoped('care-pending-speechRate')
@@ -207,6 +227,7 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
       if (rate) {
         const value = { value: JSON.parse(String(rate)) }
         if (JSON.stringify(engine.view().resources['preference:speechRate']?.value) !== JSON.stringify(value)) await engine.edit('preference', 'speechRate', value)
+        assertCareOperation(current)
         if (Taro.getStorageSync(rateKey) === rate) Taro.removeStorageSync(rateKey)
       }
       // A password archive provides local content, never an online identity.
@@ -218,11 +239,12 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
           // This local key only prevents repeated notices; it must never suppress
           // an upload after another Care view has successfully retried it.
           await engine.sync({ automatic: Boolean(options.automatic) })
+          assertCareOperation(current)
           Taro.removeStorageSync(pauseKey)
           Taro.removeStorageSync(scoped('care-media-invalid-notice'))
         } catch (error: any) {
           const code = error?.data?.code
-          if (['INVALID_MEDIA', 'INVALID_IMAGE', 'MEDIA_CHECKSUM_MISMATCH'].includes(code) && currentCareContext()?.accountId === context.accountId && careScopedKey('workspace') === key) {
+          if (['INVALID_MEDIA', 'INVALID_IMAGE', 'MEDIA_CHECKSUM_MISMATCH'].includes(code) && current()) {
             const noticeKey = scoped('care-media-invalid-notice')
             const previous = Taro.getStorageSync(noticeKey)
             Taro.setStorageSync(noticeKey, code)
@@ -230,9 +252,9 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
               void Taro.showModal({ title: '有图片尚未同步', content: careErrorMessage(error), showCancel: false })
             }
           }
-          if (error?.data?.code === 'FAMILY_MEDIA_QUOTA_EXCEEDED') {
+          if (error?.data?.code === 'FAMILY_MEDIA_QUOTA_EXCEEDED' && current()) {
             Taro.setStorageSync(pauseKey, true)
-            if ((!paused || !options.automatic) && currentCareContext()?.accountId === context.accountId && careScopedKey('workspace') === key) {
+            if (!paused || !options.automatic) {
               void Taro.showModal({ title: '云存储已满', content: '图片自动上传已暂停，本地内容仍保留。释放云端空间后，可在设置中手动同步重试；其他内容继续同步。', showCancel: false })
             }
           }
@@ -240,13 +262,13 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
         }
       }
     } catch (error: any) {
-      if (error?.code === 'SAVED_PHRASE_CAPACITY') {
+      if (error?.code === 'SAVED_PHRASE_CAPACITY' && current()) {
         projectAfterSync = false
         if (!options.automatic) void Taro.showModal({ title: '常用语同步已暂停', content: error.message, showCancel: false })
       }
       throw error
     } finally {
-      if (projectAfterSync && currentCareContext()?.accountId === context.accountId && careScopedKey('workspace') === key) {
+      if (projectAfterSync && current()) {
         try { project(engine, context) }
         catch (error: any) {
           if (error?.code === 'SAVED_PHRASE_CAPACITY' && !options.automatic) {
@@ -256,8 +278,9 @@ export async function synchronizeCareWorkspace(options: { localOnly?: boolean; a
         }
       }
     }
-  })().finally(() => { pending = null })
-  return pending
+  }).finally(() => { if (pending === job) pending = null })
+  pending = job
+  return job.promise
 }
 export function startCareWorkspace() {
   if (stopWatch || !runtime.enabled) return
@@ -297,10 +320,15 @@ export function startCareWorkspace() {
 }
 export function useCareRefresh(callback: () => void) {
   const ref = useRef(callback); ref.current = callback
+  const page = useMemo(createCarePageOperationContext, [])
+  useDidShow(page.show)
+  useDidHide(page.hide)
   useEffect(() => {
-    const changed = () => ref.current()
+    // Taro retains hidden pages and their scope-bound repositories. A new
+    // profile's projection must not invoke those old page callbacks.
+    const changed = () => { if (page.capture().isCurrent()) ref.current() }
     startCareWorkspace()
     Taro.eventCenter.on('care-content-changed', changed)
-    return () => { Taro.eventCenter.off('care-content-changed', changed) }
-  }, [])
+    return () => { page.dispose(); Taro.eventCenter.off('care-content-changed', changed) }
+  }, [page])
 }

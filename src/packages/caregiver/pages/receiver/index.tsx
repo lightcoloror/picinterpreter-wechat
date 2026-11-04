@@ -50,6 +50,7 @@ import type {
 } from '../../../../features/communication/MissingTokenQueue'
 import ReceiverWorkspace from '../../../../features/communication/ReceiverWorkspace'
 import SavedPhrasePreparation from '../../../../features/communication/SavedPhrasePreparation'
+import CarePageScopeBoundary, { useCarePageOwner, useCareOwnedRef } from '../../../../features/communication/CarePageScopeBoundary'
 import { wechatSpeechPort } from '../../../../platform/taroSpeechPort'
 import type {
   ImageTextRecognitionIntent
@@ -94,9 +95,15 @@ interface ReceiverDisplayState {
 }
 
 export default function ReceiverPage() {
+  return <CarePageScopeBoundary><ReceiverPageStorageGate /></CarePageScopeBoundary>
+}
+
+function ReceiverPageStorageGate() {
+  const owner = useCarePageOwner()
   const readError = () => {
     try {
-      const repository = createTaroCommunicationRepository()
+      owner.assertCurrent()
+      const repository = owner.guard(createTaroCommunicationRepository())
       repository.loadReceiverRecords()
       repository.loadReceiverCorrections()
       repository.loadSavedPhrasePreparation()
@@ -115,8 +122,9 @@ export default function ReceiverPage() {
 }
 
 function ReceiverPageWorkspace() {
+  const owner = useCarePageOwner()
   const preparationMode = Taro.getCurrentInstance().router?.params.prepare === '1'
-  const repositoryRef = useRef(createTaroCommunicationRepository())
+  const repositoryRef = useCareOwnedRef(() => owner.guard(createTaroCommunicationRepository()))
   const communicationIdentityRef = useRef<{
     patientId: string
     workspaceId: string
@@ -172,7 +180,7 @@ function ReceiverPageWorkspace() {
   const missingTokenRequestsRef = useRef(new Map<string, object>())
   const missingTokenConfirmationsRef = useRef(new Set<string>())
   const preparedMissingImagesRef = useRef(new Map<string, RuntimePictogram>())
-  const missingTokenScopeKey = getMissingTokenScopeKey()
+  const missingTokenScopeKey = useCareOwnedRef(getMissingTokenScopeKey).current
   useDidHide(() => missingTokenRequestsRef.current.clear())
   useEffect(() => () => missingTokenRequestsRef.current.clear(), [])
 
@@ -193,25 +201,29 @@ function ReceiverPageWorkspace() {
   const [conversationNotice, setConversationNotice] = useState('')
   const [imageTextRecognitionIntent, setImageTextRecognitionIntent] =
     useState<ImageTextRecognitionIntent | null>(null)
-  const cloudSyncServiceRef = useRef(
+  const cloudSyncServiceRef = useCareOwnedRef(() => owner.guard(
     createCommunicationCloudSyncService({
       repository: repositoryRef.current,
       settingsPort: taroCboardAccountPort
     })
-  )
+  ))
   const [receiverDisplay, setReceiverDisplay] =
     useState<ReceiverDisplayState | null>(null)
   const [, setCareRevision] = useState(0)
+  const [receiverRecordItems, setReceiverRecordItems] = useState(() => repositoryRef.current.loadReceiverRecords())
   useCareRefresh(() => {
+    if (!owner.isCurrent()) return
     missingTokenRequestsRef.current.clear()
     initialPreferencesRef.current = taroCommunicationPreferencesStore.load()
     initialLibraryBoardsRef.current = loadCommunicationBoards()
     initialPersonalImagePreferencesRef.current = repositoryRef.current.loadPersonalImagePreferences()
     setHistoryItems(repositoryRef.current.loadCommunicationHistory())
+    setReceiverRecordItems(repositoryRef.current.loadReceiverRecords())
     setCareRevision(value => value + 1)
   })
 
   useDidShow(() => {
+    if (!owner.isCurrent()) return
     const intent = taroImageTextRecognitionIntent.take()
     if (intent) {
       setImageTextRecognitionIntent(intent)
@@ -260,6 +272,7 @@ function ReceiverPageWorkspace() {
   const returnToMain = (
     intent?: Parameters<typeof taroCommunicationNavigationIntent.save>[0]
   ) => {
+    if (!owner.isCurrent()) return
     if (intent) taroCommunicationNavigationIntent.save(intent)
     const patientUrl = '/packages/caregiver/pages/patient/index'
     const pages = Taro.getCurrentPages()
@@ -275,6 +288,7 @@ function ReceiverPageWorkspace() {
   }
 
   const openImageTextRecognition = () => {
+    if (!owner.isCurrent()) return
     void Taro.navigateTo({
       url: '/packages/ocr/pages/capture/index'
     }).catch(() => {
@@ -295,19 +309,37 @@ function ReceiverPageWorkspace() {
   }
 
   const syncReceiverRecords = () => {
-    if (!accountSession) return
+    if (!owner.isCurrent() || !accountSession) return
     void cloudSyncServiceRef.current
       .syncReceiverRecords(accountSession.token)
       .then(result => {
+        if (!owner.isCurrent()) return
         if (result.value) {
           setHistoryItems(result.value.history)
+          setReceiverRecordItems(repositoryRef.current.loadReceiverRecords())
         }
       })
   }
 
+  const refreshReceiverRecordItems = (includeHistory = false) => {
+    // Repository writes already verify durable state. A subsequent view-cache
+    // read failure cannot change their result into a failed save.
+    try {
+      setReceiverRecordItems(repositoryRef.current.loadReceiverRecords())
+      if (includeHistory) {
+        setHistoryItems(repositoryRef.current.loadCommunicationHistory())
+        syncReceiverRecords()
+      }
+    } catch (_) {
+      setConversationNotice('本次操作已保存，但记录列表暂时无法刷新。请稍后重新查看；无需重复提交。')
+    }
+  }
+
   const createReceiverDraft = (entry: CommunicationHistoryEntry) => {
     try {
-      return repositoryRef.current.createReceiverDraft(entry)
+      const saved = repositoryRef.current.createReceiverDraft(entry)
+      if (saved) refreshReceiverRecordItems()
+      return saved
     } catch (error) {
       return null
     }
@@ -318,7 +350,9 @@ function ReceiverPageWorkspace() {
     entry: CommunicationHistoryEntry
   ) => {
     try {
-      return repositoryRef.current.updateReceiverDraft(draft, entry)
+      const saved = repositoryRef.current.updateReceiverDraft(draft, entry)
+      if (saved) refreshReceiverRecordItems()
+      return saved
     } catch (error) {
       return null
     }
@@ -330,8 +364,7 @@ function ReceiverPageWorkspace() {
   ) => {
     try {
       const confirmed = repositoryRef.current.confirmReceiverDraft(draft, entry)
-      setHistoryItems(repositoryRef.current.loadCommunicationHistory())
-      syncReceiverRecords()
+      if (confirmed) refreshReceiverRecordItems(true)
       return confirmed
     } catch (error) {
       return null
@@ -342,6 +375,7 @@ function ReceiverPageWorkspace() {
     try {
       const discarded =
         repositoryRef.current.discardResumableReceiverRecord(recordId, options)
+      if (discarded) refreshReceiverRecordItems()
       setReceiverWorkspaceResumeState(current =>
         current &&
         current.activeDraft &&
@@ -366,8 +400,7 @@ function ReceiverPageWorkspace() {
           feedback
         )
       if (!saved) return false
-      setHistoryItems(repositoryRef.current.loadCommunicationHistory())
-      syncReceiverRecords()
+      refreshReceiverRecordItems(true)
       return true
     } catch (error) {
       return false
@@ -377,6 +410,7 @@ function ReceiverPageWorkspace() {
   const closeReceiverDisplay = (
     result: ReceiverDisplayCloseResult = {}
   ) => {
+    if (!owner.isCurrent()) return
     if (receiverDisplay) {
       setReceiverWorkspaceResumeState(
         resumeReceiverWorkspaceAfterDisplay(
@@ -422,7 +456,7 @@ function ReceiverPageWorkspace() {
   }
 
   const reviewMissingToken = (recordId: string, review: MissingTokenReview) => {
-    if (missingTokenScopeKey !== getMissingTokenScopeKey()) return false
+    if (!owner.isCurrent() || missingTokenScopeKey !== getMissingTokenScopeKey()) return false
     try {
       const reviewed = repositoryRef.current.reviewMissingToken(recordId, review)
       setMissingTokenItems(repositoryRef.current.loadMissingTokens())
@@ -435,7 +469,7 @@ function ReceiverPageWorkspace() {
   const isMissingTokenRequestCurrent = (
     record: MissingTokenRecord, ticket: object, snapshot: string
   ) => {
-    if (missingTokenScopeKey !== getMissingTokenScopeKey() ||
+    if (!owner.isCurrent() || missingTokenScopeKey !== getMissingTokenScopeKey() ||
         missingTokenRequestsRef.current.get(record.id) !== ticket) return false
     const current = repositoryRef.current.loadMissingTokens().find(item => item.id === record.id)
     // Include the content as well as updatedAt: two user edits can share a millisecond.
@@ -618,13 +652,14 @@ function ReceiverPageWorkspace() {
   }
 
   const startNewConversation = async () => {
+    if (!owner.isCurrent()) return
     const confirmation = await Taro.showModal({
       title: '开始新对话',
       content: '当前 AI 上下文和场景将被清除，原有历史仍会保留。',
       confirmText: '确认开始',
       cancelText: '取消'
     })
-    if (!confirmation.confirm) return
+    if (!confirmation.confirm || !owner.isCurrent()) return
 
     try {
       const nextSession =
@@ -638,6 +673,7 @@ function ReceiverPageWorkspace() {
   }
 
   const openEmergencyPage = () => {
+    if (!owner.isCurrent()) return
     void Taro.navigateTo({
       url: '/packages/emergency/pages/index/index'
     }).catch(() => {
@@ -648,7 +684,7 @@ function ReceiverPageWorkspace() {
   if (preparationMode) {
     return <View className={pageClassName}>
       <NetworkStatusNotice />
-      <SavedPhrasePreparation key={missingTokenScopeKey}
+      <SavedPhrasePreparation key={owner.keyFor('phrase-preparation')}
         initialRequest={Taro.getCurrentInstance().router?.params.phraseId ? { id: decodeURIComponent(Taro.getCurrentInstance().router?.params.phraseId || ''), mode: Taro.getCurrentInstance().router?.params.phraseMode === 'copy' ? 'copy' : 'edit' } : undefined}
         repository={repositoryRef.current} getScopeKey={getMissingTokenScopeKey}
         onInvalidate={() => { missingTokenRequestsRef.current.clear(); wechatSpeechPort.stop() }}
@@ -778,7 +814,7 @@ function ReceiverPageWorkspace() {
         key={`receive-${conversationSession.id}-${preferences.hiddenBoardIds.join('-')}-${personalImageSignature}`}
         boards={communicationBoards}
         initialState={receiverWorkspaceResumeState}
-        receiverRecords={repositoryRef.current.loadReceiverRecords()}
+        receiverRecords={receiverRecordItems}
         imageTextRecognitionIntent={imageTextRecognitionIntent}
         onOpenImageTextRecognition={
           runtimeCapabilities.ocr

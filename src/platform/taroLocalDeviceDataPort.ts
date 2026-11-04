@@ -22,12 +22,23 @@ function getUserDataPath() {
 }
 
 function isMissingFileError(error: unknown) {
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return true
   const message = String(
     error && typeof error === 'object' && 'errMsg' in error
       ? (error as { errMsg?: unknown }).errMsg
       : error || ''
   ).toLocaleLowerCase()
   return message.includes('no such file') || message.includes('not exist')
+}
+
+function assertRemoved(path: string) {
+  try {
+    fs.accessSync(path)
+  } catch (error) {
+    if (isMissingFileError(error)) return
+    throw error
+  }
+  throw new Error('本机资料尚未完整删除，请重试。')
 }
 
 function unlinkFile(filePath: string) {
@@ -43,7 +54,6 @@ function unlinkFile(filePath: string) {
 async function removeFile(filePath: string) {
   try {
     await Taro.removeSavedFile({ filePath })
-    return
   } catch (error) {
     try {
       await unlinkFile(filePath)
@@ -51,6 +61,7 @@ async function removeFile(filePath: string) {
       if (!isMissingFileError(unlinkError)) throw unlinkError
     }
   }
+  assertRemoved(filePath)
 }
 
 function listGeneratedFiles() {
@@ -75,22 +86,27 @@ function listGeneratedFiles() {
   })
 }
 
-function removePictureLibraryRoot() {
+async function removePictureLibraryRoot() {
   const userDataPath = getUserDataPath()
-  return new Promise<void>((resolve, reject) => {
-    fs.rmdir({
-      dirPath: userDataPath + '/picture-library',
-      recursive: true,
-      success: () => resolve(),
-      fail: error => {
-        if (isMissingFileError(error)) {
-          resolve()
-          return
+  // Full-device clear includes every account/profile library, not just guest.
+  // Only exact application-generated directory names are eligible.
+  const roots = ['picture-library', ...fs.readdirSync(userDataPath)
+    .filter(name => /^care-library-[a-f0-9]{64}$/.test(name))]
+  for (const name of roots) {
+    const dirPath = userDataPath + '/' + name
+    await new Promise<void>((resolve, reject) => {
+      fs.rmdir({
+        dirPath,
+        recursive: true,
+        success: () => resolve(),
+        fail: error => {
+          if (isMissingFileError(error)) { resolve(); return }
+          reject(error)
         }
-        reject(error)
-      }
+      })
     })
-  })
+    assertRemoved(dirPath)
+  }
 }
 
 export const taroLocalDeviceDataPort = createLocalDeviceDataPort({
@@ -111,5 +127,8 @@ export const taroLocalDeviceDataPort = createLocalDeviceDataPort({
   removePictureLibraryRoot,
   clearStorage: async () => {
     await Taro.clearStorage()
+    if (Taro.getStorageInfoSync().keys.length) {
+      throw new Error('本机设置和登录信息尚未完整清除，请重试。')
+    }
   }
 })

@@ -375,7 +375,7 @@ export default function MissingTokenQueue({
       <View className='missing-queue__heading'>
         <View>
           <Text className='missing-queue__title'>缺图维护</Text>
-          <Text className='missing-queue__hint'>先查本机 CBoard；缺词自动联网搜索，采用前必须人工确认</Text>
+          <Text className='missing-queue__hint'>先查本机 CBoard；需要联网时点击搜索，采用前必须人工确认</Text>
         </View>
         <Text className='missing-queue__count'>待处理 {pendingCount}</Text>
       </View>
@@ -385,7 +385,7 @@ export default function MissingTokenQueue({
           id='missing-token-online-status'
           className='missing-queue__offline'
         >
-          缺词自动联网已关闭，可在“照护设置”中开启；现有图板和离线沟通不受影响。
+          在线搜图已关闭，可在“照护设置”中开启后主动搜索；现有图板和离线沟通不受影响。
         </Text>
       )}
       {onlineSearchEnabled && !onlineSearchAvailable && (

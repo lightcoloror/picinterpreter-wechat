@@ -1,4 +1,3 @@
-import { clearSavedPhraseUndoSession } from '@cboard-communication-core/savedPhraseUse'
 import { useReducer, useRef, useState } from 'react'
 import { isCareSharedPhrase } from '@cboard-communication-core/careSharedPhrases'
 import { Button, Text, View } from '@tarojs/components'
@@ -45,15 +44,16 @@ import type { CboardAccountSession } from '../../platform/cboardAccountPort'
 import { canEditCareLibrary, careScopedKey } from '../../platform/taroCareContext'
 import { useCareRefresh, loadCareSharedPhrases } from '../../platform/taroCareWorkspace'
 import { taroCboardSessionStore } from '../../platform/taroCboardAccountPort'
-import { taroCommunicationNavigationIntent } from '../../platform/taroCommunicationNavigationIntent'
-import { taroCommunicationPreferencesStore } from '../../platform/taroCommunicationPreferencesStore'
-import { taroPictogramOrderingStore } from '../../platform/taroPictogramOrderingStore'
+import { taroCommunicationNavigationIntent as sharedNavigationIntent } from '../../platform/taroCommunicationNavigationIntent'
+import { taroCommunicationPreferencesStore as sharedPreferencesStore } from '../../platform/taroCommunicationPreferencesStore'
+import { taroPictogramOrderingStore as sharedOrderingStore } from '../../platform/taroPictogramOrderingStore'
 import { createTaroCommunicationRepository } from '../../platform/taroCommunicationRepository'
 import { loadCommunicationBoards } from '../../platform/taroCommunicationBoards'
 import CommunicationOnboarding from './CommunicationOnboarding'
 import ExpressionWorkspace from './ExpressionWorkspace'
 import NetworkStatusNotice from './NetworkStatusNotice'
 import PatientActionButton from './PatientActionButton'
+import CarePageScopeBoundary, { useCarePageOwner, useCareOwnedRef } from './CarePageScopeBoundary'
 import {
   createExpressionSession,
   createExpressionSessionFromDraft,
@@ -74,9 +74,10 @@ function createPersonalImageSignature(
     .join('|')
 }
 
-const readExpressionStorageError = () => {
+const readExpressionStorageError = (owner: ReturnType<typeof useCarePageOwner>) => {
   try {
-    const repository = createTaroCommunicationRepository()
+    owner.assertCurrent()
+    const repository = owner.guard(createTaroCommunicationRepository())
     repository.loadCommunicationIdentity()
     repository.loadCommunicationHistory()
     repository.loadExpressionDraft()
@@ -88,21 +89,30 @@ const readExpressionStorageError = () => {
 }
 
 export default function CommunicationPage() {
+  return <CarePageScopeBoundary><CommunicationPageStorageGate /></CarePageScopeBoundary>
+}
+
+function CommunicationPageStorageGate() {
+  const owner = useCarePageOwner()
   // A corrupt/unreadable authoritative file must not open an empty writer or
   // fall back to an older settings-cache draft. Retry the same storage path.
-  const [storageError, setStorageError] = useState(readExpressionStorageError)
+  const [storageError, setStorageError] = useState(() => readExpressionStorageError(owner))
   if (storageError) return <View className='communication-page'>
     <View className='panel'>
       <Text id='expression-storage-read-error'>{storageError}</Text>
-      <Button id='expression-storage-retry-read' onClick={() => setStorageError(readExpressionStorageError())}>重试读取草稿</Button>
+      <Button id='expression-storage-retry-read' onClick={() => setStorageError(readExpressionStorageError(owner))}>重试读取草稿</Button>
     </View>
   </View>
   return <CommunicationPageWorkspace />
 }
 
 function CommunicationPageWorkspace() {
-  const repositoryRef = useRef(createTaroCommunicationRepository())
-  const expressionScopeRef = useRef(careScopedKey('expression'))
+  const owner = useCarePageOwner()
+  const repositoryRef = useCareOwnedRef(() => owner.guard(createTaroCommunicationRepository()))
+  const taroCommunicationNavigationIntent = useCareOwnedRef(() => owner.guard(sharedNavigationIntent)).current
+  const taroCommunicationPreferencesStore = useCareOwnedRef(() => owner.guard(sharedPreferencesStore)).current
+  const taroPictogramOrderingStore = useCareOwnedRef(() => owner.guard(sharedOrderingStore)).current
+  const expressionScopeRef = useCareOwnedRef(() => owner.keyFor('expression'))
   const draftServiceRef = useRef<ExpressionDraftService | null>(null)
   const initialDraftRef = useRef<{
     record: ExpressionDraftRecord | null
@@ -214,6 +224,12 @@ function CommunicationPageWorkspace() {
   const [conversationSession, setConversationSession] = useState(
     initialConversationSessionRef.current
   )
+  // These reads may migrate local session data. Keep them out of render so a
+  // retained A page cannot touch B when a context event causes a rerender.
+  const [conversationContext, setConversationContext] = useState(() =>
+    repositoryRef.current.loadConversationContext({ sessionId: initialConversationSessionRef.current!.id, maxTurns: 6 }))
+  const [candidateFeedbackDrafts, setCandidateFeedbackDrafts] = useState(() =>
+    repositoryRef.current.loadExpressionCandidateFeedbackDrafts())
   const [conversationNotice, setConversationNotice] = useState('')
   const [historyItems, setHistoryItems] = useState(initialHistoryRef.current)
   const [savedPhraseItems, setSavedPhraseItems] = useState(
@@ -322,6 +338,7 @@ function CommunicationPageWorkspace() {
   }
 
   const openEmergencyPage = () => {
+    if (!owner.isCurrent()) return
     void Taro.navigateTo({
       url: '/packages/emergency/pages/index/index'
     }).catch(() => {
@@ -332,6 +349,7 @@ function CommunicationPageWorkspace() {
   const openManagementPage = (
     view: 'phrases' | 'history' | 'settings' | 'diagnostics'
   ) => {
+    if (!owner.isCurrent()) return
     // navigateTo keeps this workspace alive. Its ordered snapshot and candidate
     // state must not be replaced by an ID-only navigation intent on return.
     void Taro.navigateTo({
@@ -342,9 +360,8 @@ function CommunicationPageWorkspace() {
   }
 
   const refreshCareWorkspace = () => {
-    const nextScope = careScopedKey('expression')
-    const scopeChanged = nextScope !== expressionScopeRef.current
-    if (!scopeChanged && draftServiceRef.current!.getCurrent()) {
+    if (!owner.isCurrent()) return
+    if (draftServiceRef.current!.getCurrent()) {
       try {
         if (!repositoryRef.current.loadExpressionDraft()) {
           // The explicit private-data purge removes drafts. Drop the suspended
@@ -365,35 +382,14 @@ function CommunicationPageWorkspace() {
         setConversationNotice('草稿读取暂时失败，当前表达仍保留；请重试保存。')
       }
     }
-    if (scopeChanged) {
-      clearSavedPhraseUndoSession()
-      loadedPhraseRef.current = ''
-      expressionScopeRef.current = nextScope
-      expressionSessionRef.current = createExpressionSession()
-      expressionDispatch({ type: 'reset' })
-      communicationIdentityRef.current = repositoryRef.current.loadCommunicationIdentity()
-      draftServiceRef.current = createExpressionDraftService({
-        repository: repositoryRef.current,
-        getScopeKey: () => careScopedKey('expression')
-      })
-      setRestoredDraft(null)
-      setDraftDeferred(false)
-      setWorkspaceRevision(value => value + 1)
-      try {
-        const record = draftServiceRef.current.load()
-        setPendingDraft(hasResumableExpressionDraft(record) ? record : null)
-        setDraftReadError('')
-      } catch (error) {
-        setPendingDraft(null)
-        setDraftReadError(error instanceof Error ? error.message : '草稿暂时无法读取，原数据已保留。')
-      }
-    }
     const nextIdentity = communicationIdentityRef.current!
     setCanEditLibrary(canEditCareLibrary())
     const nextConversation =
       repositoryRef.current.getActiveConversationSession()
     // Expiring AI conversation context must not erase human work.
     setConversationSession(nextConversation)
+    setConversationContext(repositoryRef.current.loadConversationContext({ sessionId: nextConversation.id, maxTurns: 6 }))
+    setCandidateFeedbackDrafts(repositoryRef.current.loadExpressionCandidateFeedbackDrafts())
     setHistoryItems(repositoryRef.current.loadCommunicationHistory())
     const nextSavedPhrases =
       repositoryRef.current.loadCommunicationSavedPhrases()
@@ -426,6 +422,7 @@ function CommunicationPageWorkspace() {
     setPictogramOrdering(taroPictogramOrderingStore.load())
     setAccountSession(taroCboardSessionStore.load())
 
+    if (!owner.isCurrent()) return
     const navigationIntent = taroCommunicationNavigationIntent.take()
     const navigationUtilityView =
       navigationIntent && navigationIntent.utilityView
@@ -449,6 +446,23 @@ function CommunicationPageWorkspace() {
   useDidShow(refreshCareWorkspace)
   useCareRefresh(refreshCareWorkspace)
 
+  const refreshExpressionHistory = () => {
+    try {
+      setHistoryItems(repositoryRef.current.loadCommunicationHistory())
+      setConversationContext(repositoryRef.current.loadConversationContext({ sessionId: conversationSession.id, maxTurns: 6 }))
+    } catch (_) {
+      setConversationNotice('表达已保存，但历史列表暂时无法刷新。请稍后重新查看；无需再次确认。')
+    }
+  }
+
+  const refreshCandidateFeedback = () => {
+    try {
+      setCandidateFeedbackDrafts(repositoryRef.current.loadExpressionCandidateFeedbackDrafts())
+    } catch (_) {
+      setConversationNotice('本次操作已保存，但候选反馈列表暂时无法刷新。请稍后重新查看；无需重复提交。')
+    }
+  }
+
   const appendHistory = (entry: CommunicationHistoryEntry) => {
     try {
       const confirmedId = draftServiceRef.current!.getCurrent()?.confirmedRecordId
@@ -462,11 +476,11 @@ function CommunicationPageWorkspace() {
         const persisted = repositoryRef.current.appendCommunicationHistory({
           ...previous, candidates: entry.candidates
         })
-        setHistoryItems(repositoryRef.current.loadCommunicationHistory())
+        if (persisted) refreshExpressionHistory()
         return persisted
       }
       const persisted = draftServiceRef.current!.confirm(entry)
-      setHistoryItems(repositoryRef.current.loadCommunicationHistory())
+      if (persisted) refreshExpressionHistory()
       return persisted
     } catch (error) {
       return null
@@ -480,9 +494,11 @@ function CommunicationPageWorkspace() {
     rejected?: boolean
   }): ExpressionCandidateFeedbackDraft | null => {
     try {
-      return repositoryRef.current.saveExpressionCandidateFeedbackDraft(
+      const saved = repositoryRef.current.saveExpressionCandidateFeedbackDraft(
         entry
       )
+      if (saved) refreshCandidateFeedback()
+      return saved
     } catch (error) {
       return null
     }
@@ -490,9 +506,11 @@ function CommunicationPageWorkspace() {
 
   const discardCandidateFeedbackDraft = (id: string) => {
     try {
-      return repositoryRef.current.removeExpressionCandidateFeedbackDraft(
+      const removed = repositoryRef.current.removeExpressionCandidateFeedbackDraft(
         id
       )
+      if (removed) refreshCandidateFeedback()
+      return removed
     } catch (error) {
       return false
     }
@@ -539,6 +557,7 @@ function CommunicationPageWorkspace() {
   }
 
   const continueDraft = () => {
+    if (!owner.isCurrent()) return
     if (!pendingDraft) return
     const nextSession = createExpressionSessionFromDraft(pendingDraft.snapshot)
     expressionSessionRef.current = nextSession
@@ -550,6 +569,7 @@ function CommunicationPageWorkspace() {
   }
 
   const discardPendingDraft = async () => {
+    if (!owner.isCurrent()) return
     const scope = expressionScopeRef.current
     const confirmation = await Taro.showModal({
       title: '开始新表达',
@@ -557,7 +577,7 @@ function CommunicationPageWorkspace() {
       confirmText: '丢弃并开始',
       cancelText: '保留草稿'
     })
-    if (!confirmation.confirm || scope !== careScopedKey('expression')) return
+    if (!confirmation.confirm || !owner.isCurrent() || scope !== careScopedKey('expression')) return
     try {
       draftServiceRef.current!.discard()
       setPendingDraft(null)
@@ -572,17 +592,19 @@ function CommunicationPageWorkspace() {
   }
 
   const startNewConversation = async () => {
+    if (!owner.isCurrent()) return
     const confirmation = await Taro.showModal({
       title: '开始新对话',
       content: '当前 AI 上下文和场景将被清除，原有历史仍会保留。',
       confirmText: '确认开始',
       cancelText: '取消'
     })
-    if (!confirmation.confirm) return
+    if (!confirmation.confirm || !owner.isCurrent()) return
 
     try {
       const nextSession = repositoryRef.current.resetConversationSession()
       setConversationSession(nextSession)
+      setConversationContext(repositoryRef.current.loadConversationContext({ sessionId: nextSession.id, maxTurns: 6 }))
       setConversationNotice('新对话已开始，原有历史仍会保留。')
       // New dialogue only expires model context; unfinished expression remains.
     } catch (error) {
@@ -591,7 +613,7 @@ function CommunicationPageWorkspace() {
   }
 
   if (showOnboarding) {
-    return <CommunicationOnboarding onComplete={completeOnboarding} />
+    return <CommunicationOnboarding isFirstUse={!preferences.onboardingComplete} onComplete={completeOnboarding} />
   }
 
   return (
@@ -752,14 +774,11 @@ function CommunicationPageWorkspace() {
         session={expressionSession}
         dispatch={expressionDispatch}
         savedPhrases={[...savedPhraseItems, ...sharedPhraseItems]}
-        conversationContext={repositoryRef.current.loadConversationContext({
-          sessionId: conversationSession.id,
-          maxTurns: 6
-        })}
+        conversationContext={conversationContext}
         candidateFeedbackSyncAvailable={Boolean(accountSession)}
         initialCandidateFeedbackDraft={
           findExpressionCandidateFeedbackDraft(
-            repositoryRef.current.loadExpressionCandidateFeedbackDrafts(),
+            candidateFeedbackDrafts,
             {
               sessionId: conversationSession.id,
               outputSignature: expressionSession.pipeline.outputSignature,

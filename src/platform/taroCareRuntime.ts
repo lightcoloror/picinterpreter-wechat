@@ -8,6 +8,21 @@ import { wechatSpeechPort } from './taroSpeechPort'
 import { saveCareSelection, type CareSelection } from './taroCareContext'
 import { careBuiltinImages } from './taroCareBuiltinImages'
 import { persistCareProfileChoice, type CareChoiceOptions } from './careProfileChoice'
+import { readOptionalLocalTextFile, writeVerifiedLocalTextFile } from './verifiedLocalTextFile'
+import { assertCareOperation, captureCareOperation } from '@cboard-communication-core/careOperationContext'
+
+function careFileError(code: 'CARE_LOCAL_STORAGE_UNAVAILABLE' | 'CARE_LOCAL_DATA_INVALID') {
+  return Object.assign(new Error(code === 'CARE_LOCAL_DATA_INVALID'
+    ? '本机协作资料格式异常，原文件已保留，请联系支持人员核对。'
+    : '本机协作资料暂时无法可靠读取或保存，请重试；当前编辑尚未确认保存。'), { code })
+}
+
+function validateCareFile(text: string) {
+  let value: unknown
+  try { value = JSON.parse(text) } catch (_) { throw careFileError('CARE_LOCAL_DATA_INVALID') }
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw careFileError('CARE_LOCAL_DATA_INVALID')
+}
 
 export const identity = () => {
   const s = taroCboardSessionStore.load()
@@ -58,27 +73,37 @@ export const runtime = {
     saveCareSelection(profile)
     return true
   },
-  async saveArchive(bytes: Uint8Array) {
+  async saveArchive(bytes: Uint8Array, { isCurrent = () => true } = {}) {
+    const current = captureCareOperation({ identity, isCurrent })
+    assertCareOperation(current)
     const path = `${Taro.env.USER_DATA_PATH}/tuyujia-device-${Date.now()}.zip`
     Taro.getFileSystemManager().writeFileSync(path, bytes.slice().buffer as ArrayBuffer)
+    assertCareOperation(current)
     await Taro.shareFileMessage({ filePath: path, fileName: 'tuyujia-device.zip' })
   },
-  async offlineArchive() {
+  async offlineArchive({ isCurrent = () => true } = {}) {
+    const current = captureCareOperation({ identity, isCurrent })
+    assertCareOperation(current)
     const selected = Taro.getStorageSync('care-offline-selection-v1')
     if (!selected) throw new Error('本机尚未恢复患者备份')
     const workspace = await import('./taroCareWorkspace')
     await workspace.synchronizeCareWorkspace().catch(() => undefined)
+    assertCareOperation(current)
     const engine = createCareSync({ accountId: 'offline', profileId: selected.id, familyId: selected.familyId,
-      storage: runtime.storage, request: runtime.request, newId: runtime.newId, currentAccount: () => 'offline' })
+      storage: runtime.storage, request: runtime.request, newId: runtime.newId, currentAccount: () => current() ? 'offline' : undefined })
     await engine.init()
+    assertCareOperation(current)
     return { identity: { profileId: selected.id, familyId: selected.familyId }, snapshot: engine.archive() }
   },
-  async restoreOffline(preview: any) {
+  async restoreOffline(preview: any, { isCurrent = () => true } = {}) {
+    const current = captureCareOperation({ identity, isCurrent })
+    assertCareOperation(current)
     const old = Taro.getStorageSync('care-offline-selection-v1')
     if (old && (old.id !== preview.profileId || old.familyId !== preview.familyId)) throw new Error('本机已有另一患者资料，请使用独立设备空间。')
     const engine = createCareSync({ accountId: 'offline', profileId: preview.profileId, familyId: preview.familyId,
-      storage: runtime.storage, request: runtime.request, newId: runtime.newId, currentAccount: () => 'offline' })
-    await engine.init(); await engine.importPreview(preview)
+      storage: runtime.storage, request: runtime.request, newId: runtime.newId, currentAccount: () => current() ? 'offline' : undefined })
+    await engine.init(); assertCareOperation(current)
+    await engine.importPreview(preview); assertCareOperation(current)
     Taro.setStorageSync('care-offline-selection-v1', { id: preview.profileId, familyId: preview.familyId,
       name: '离线恢复的患者', relationship: preview.relationship || { role: 'patient', defaultMode: 'expression' } })
     await Taro.reLaunch({ url: '/pages/index/index' })
@@ -88,13 +113,30 @@ export const runtime = {
     // File replacement keeps large offline media outside the small settings KV quota.
     async get(key: string) {
       const path = `${Taro.env.USER_DATA_PATH}/care-${bytesToHex(sha256(key))}.json`
-      try { return String(Taro.getFileSystemManager().readFileSync(path, 'utf8')) } catch (_) { return null }
+      let text: string | null
+      try { text = readOptionalLocalTextFile(Taro.getFileSystemManager(), path) }
+      catch (_) { throw careFileError('CARE_LOCAL_STORAGE_UNAVAILABLE') }
+      if (text !== null) validateCareFile(text)
+      return text
     },
     async set(key: string, value: string) {
       const path = `${Taro.env.USER_DATA_PATH}/care-${bytesToHex(sha256(key))}.json`
-      const fs = Taro.getFileSystemManager()
-      fs.writeFileSync(`${path}.tmp`, value, 'utf8')
-      fs.renameSync(`${path}.tmp`, path)
+      validateCareFile(value)
+      try { writeVerifiedLocalTextFile(Taro.getFileSystemManager(), path, value) }
+      catch (_) { throw careFileError('CARE_LOCAL_STORAGE_UNAVAILABLE') }
+    },
+    async setIfUnchanged(key: string, expected: string | null, value: string) {
+      const path = `${Taro.env.USER_DATA_PATH}/care-${bytesToHex(sha256(key))}.json`
+      validateCareFile(value)
+      try {
+        const files = Taro.getFileSystemManager()
+        const current = readOptionalLocalTextFile(files, path)
+        if (current !== expected) return false
+        // The check and verified replacement share one synchronous runtime turn.
+        // This does not provide a cross-process filesystem lock.
+        writeVerifiedLocalTextFile(files, path, value)
+        return true
+      } catch (_) { throw careFileError('CARE_LOCAL_STORAGE_UNAVAILABLE') }
     }
   },
   async request(path: string, method: any, body?: any) {

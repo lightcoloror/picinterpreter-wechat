@@ -23,6 +23,7 @@ const completeConfig = {
   arasaacDownloadDomainConfigured: true,
   sourceCodeUrl: 'https://github.com/picinterpreter/picinterpreter-wechat',
   sourceCodePubliclyAccessibleConfirmed: true,
+  correspondingSourceDeliveredConfirmed: true,
   bundledSymbolLicensesReviewed: true,
   cboardSymbolsResolved: true,
   commercialUse: false,
@@ -39,6 +40,7 @@ const enabledManifest = {
   sourceRevision: 'test-revision',
   careCollaboration: true,
   cloudFeatures: true,
+  privateCloudBackup: false,
   aiFeatures: true,
   textAiFeatures: true,
   ocr: true,
@@ -49,6 +51,18 @@ const enabledManifest = {
 }
 
 describe('formal release readiness gate', () => {
+  test('an accessible repository alone does not prove corresponding-source delivery', () => {
+    const result = evaluateReleaseReadiness({ ...completeConfig, correspondingSourceDeliveredConfirmed: false }, {
+      ...enabledManifest, releaseChannel: 'production', apiBaseUrl: completeConfig.apiBaseUrl, publicTrial: false
+    })
+    expect(result.issues).toContain('尚未确认发布包对应的完整源码、构建说明与许可材料已有准确获取渠道。')
+  })
+  test('keeps missing project quality evidence blocked without claiming a universal platform requirement', () => {
+    const result = evaluateReleaseReadiness({ ...completeConfig, performanceScanConfirmed: false }, {
+      ...enabledManifest, releaseChannel: 'production', apiBaseUrl: completeConfig.apiBaseUrl, publicTrial: false
+    })
+    expect(result.issues).toContain('项目质量门禁尚缺性能扫描和插件体积复核证据；不等同于微信统一要求。')
+  })
   const offlineManifest = {
     ...enabledManifest,
     releaseChannel: 'production', apiBaseUrl: '',
@@ -144,7 +158,7 @@ describe('formal release readiness gate', () => {
         '公众平台用户隐私保护指引尚未与代码权限逐项核对。',
         '正式 cboard-api 必须使用公众可访问的 HTTPS 域名。',
         'GPLv3 对应源码地址必须是公众可访问的 HTTPS 地址。',
-        '17 张 CBoard 自有图符的逐图许可尚未确认或替换。'
+        '17 张 CBoard 图符的来源、适用许可与署名义务尚未核对。'
       ])
     )
   })
@@ -156,7 +170,7 @@ describe('formal release readiness gate', () => {
     })
 
     expect(result.issues).toContain(
-      '商业使用版本尚未取得 ARASAAC 商业许可或替换非商业图符。'
+      'ARASAAC 的实际使用、收费边界与适用许可尚未核对。'
     )
   })
 

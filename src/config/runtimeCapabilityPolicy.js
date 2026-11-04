@@ -48,6 +48,9 @@ function createRuntimeCapabilities(environment) {
   return {
     releaseChannel, apiBaseUrl, hasPublicHttpsApi,
     cloudFeatures: apiReady && enabled(environment.enableCloudFeatures),
+    // Private archives are independently opt-in; cloud sync alone never opens them.
+    privateCloudBackup: apiReady && enabled(environment.enableCloudFeatures) &&
+      String(environment.enablePrivateCloudBackup || '').trim().toLowerCase() === 'true',
     aiFeatures: apiReady && enabled(environment.enableAiFeatures),
     textAiFeatures: apiReady && enabled(
       String(environment.enableTextAiFeatures || '').trim()

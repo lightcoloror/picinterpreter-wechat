@@ -29,6 +29,7 @@ import type {
 } from '@cboard-communication-core/receiverLifecycle'
 
 import { careScopedKey, canEditCareLibrary } from '../../../../platform/taroCareContext'
+import { createCarePageOperationContext } from '../../../../platform/carePageOperationContext'
 import { runtimeCapabilities } from '../../../../config/runtimeCapabilities'
 import { getTaroTextAiAvailability, useTaroTextAiAvailability } from '../../../../platform/taroTextAiAvailability'
 import type {
@@ -54,10 +55,10 @@ import {
   taroCommunicationNavigationIntent
 } from '../../../../platform/taroCommunicationNavigationIntent'
 import {
-  taroCommunicationPreferencesStore
+  taroCommunicationPreferencesStore as sharedPreferencesStore
 } from '../../../../platform/taroCommunicationPreferencesStore'
 import {
-  taroPictogramOrderingStore
+  taroPictogramOrderingStore as sharedOrderingStore
 } from '../../../../platform/taroPictogramOrderingStore'
 import {
   taroCommunicationAiPort
@@ -72,7 +73,7 @@ import {
   createTaroCommunicationRepository
 } from '../../../../platform/taroCommunicationRepository'
 import {
-  taroPictureLibraryStore
+  taroPictureLibraryStore as sharedPictureLibraryStore
 } from '../../../../platform/taroPictureLibraryStore'
 import CommunicationSettingsPanel from '../../../../features/communication/CommunicationSettingsPanel'
 import CompliancePanel from '../../../../features/compliance/CompliancePanel'
@@ -80,6 +81,7 @@ import { runCommunicationAiConnectionTest } from '../../../../features/communica
 import HistoryManager from '../../../../features/communication/HistoryManager'
 import MatchingDiagnosticsPanel from '../../../../features/communication/MatchingDiagnosticsPanel'
 import SavedPhraseManager from '../../../../features/communication/SavedPhraseManager'
+import CarePageScopeBoundary, { useCarePageOwner, useCareOwnedRef } from '../../../../features/communication/CarePageScopeBoundary'
 import { readSavedPhraseLifeContext } from '../../../../features/communication/savedPhraseNavigation'
 import {
   createCommunicationManagementService
@@ -98,39 +100,54 @@ function normalizeManagementView(value?: string): ManagementView {
 }
 
 export default function CommunicationManagementPage() {
+  return <CarePageScopeBoundary><CommunicationManagementWorkspace /></CarePageScopeBoundary>
+}
+
+function CommunicationManagementWorkspace() {
+  const owner = useCarePageOwner()
   const router = useRouter()
   const view = normalizeManagementView(router.params.view)
-  const repositoryRef = useRef(createTaroCommunicationRepository())
-  const identityRef = useRef(
+  const repositoryRef = useCareOwnedRef(() => owner.guard(createTaroCommunicationRepository()))
+  const taroCommunicationPreferencesStore = useCareOwnedRef(() => owner.guard(sharedPreferencesStore)).current
+  const taroPictogramOrderingStore = useCareOwnedRef(() => owner.guard(sharedOrderingStore)).current
+  const taroPictureLibraryStore = useCareOwnedRef(() => owner.guard(sharedPictureLibraryStore)).current
+  const identityRef = useCareOwnedRef(() =>
     repositoryRef.current.loadCommunicationIdentity()
   )
-  const initialBoardsRef = useRef<BoardDTO[]>(
+  const initialBoardsRef = useCareOwnedRef<BoardDTO[]>(() =>
     taroPictureLibraryStore.load()
   )
-  const initialPersonalImagesRef = useRef<PersonalImagePreference[]>(
+  const initialPersonalImagesRef = useCareOwnedRef<PersonalImagePreference[]>(() =>
     repositoryRef.current.loadPersonalImagePreferences()
   )
-  const initialPersonalizedBoardsRef = useRef(
+  const initialPersonalizedBoardsRef = useCareOwnedRef(() =>
     applyPersonalImagePreferencesToBoards(
       initialBoardsRef.current,
       initialPersonalImagesRef.current,
       identityRef.current
     )
   )
-  const managementServiceRef = useRef(
-    createCommunicationManagementService({
+  const createOwnedManagementService = (ownedBoards: BoardDTO[]) => {
+    const service = createCommunicationManagementService({
       getScopeKey: () => careScopedKey('phrase-import'),
       canManage: canEditCareLibrary,
       repository: repositoryRef.current,
-      boards: initialPersonalizedBoardsRef.current
+      boards: ownedBoards
     })
-  )
-  const cloudSyncServiceRef = useRef(
+    return {
+      ...owner.guard(service),
+      // Unmount must still discard an in-memory preview after its owner became
+      // foreign. This method never reads/writes the repository or shared data.
+      cancelSavedPhrasesImport: service.cancelSavedPhrasesImport.bind(service)
+    }
+  }
+  const managementServiceRef = useCareOwnedRef(() => createOwnedManagementService(initialPersonalizedBoardsRef.current))
+  const cloudSyncServiceRef = useCareOwnedRef(() => owner.guard(
     createCommunicationCloudSyncService({
       repository: repositoryRef.current,
       settingsPort: taroCboardAccountPort
     })
-  )
+  ))
   const initialSessionRef = useRef<
     CboardAccountSession | null | undefined
   >(undefined)
@@ -143,16 +160,36 @@ export default function CommunicationManagementPage() {
     initialPersonalImagesRef.current
   )
   const [preferences, setPreferences] = useState<CommunicationPreferences>(
-    taroCommunicationPreferencesStore.load()
+    () => taroCommunicationPreferencesStore.load()
   )
+  const [canRestorePatientDefaults, setCanRestorePatientDefaults] = useState(() =>
+    taroCommunicationPreferencesStore.canRestorePatientDefaults())
   const [pictogramOrdering, setPictogramOrdering] =
     useState<PictogramOrderingState>(
-      taroPictogramOrderingStore.load()
+      () => taroPictogramOrderingStore.load()
     )
   const [accountSession, setAccountSession] = useState(
     initialSessionRef.current
   )
   const [accountBusy, setAccountBusy] = useState(false)
+  const accountOperations = useCareOwnedRef(createCarePageOperationContext).current
+  const accountRequestInFlightRef = useRef(false)
+  const accountForegroundRef = useRef(true)
+  const invalidateAccountOperations = () => {
+    accountOperations.hide()
+    if (accountForegroundRef.current) accountOperations.show()
+    accountRequestInFlightRef.current = false
+    setAccountBusy(false)
+  }
+  useDidHide(() => { accountForegroundRef.current = false; invalidateAccountOperations() })
+  useEffect(() => {
+    const events = ['care-ai-context-changed', 'care-identity-changed']
+    events.forEach(event => Taro.eventCenter.on(event, invalidateAccountOperations))
+    return () => {
+      events.forEach(event => Taro.eventCenter.off(event, invalidateAccountOperations))
+      accountOperations.dispose()
+    }
+  }, [])
   const accountDeletionInFlightRef = useRef(false)
   const [accountNotice, setAccountNotice] = useState('')
   const [serviceReadiness, setServiceReadiness] =
@@ -179,15 +216,14 @@ export default function CommunicationManagementPage() {
   const [speechPreviewBusy, setSpeechPreviewBusy] = useState(false)
   const [speechPreviewNotice, setSpeechPreviewNotice] = useState('')
   const speechPreviewGenerationRef = useRef(0)
-  const preferencesChangedRef = useRef(false)
   const [historyItems, setHistoryItems] = useState(
-    repositoryRef.current.loadCommunicationHistory()
+    () => repositoryRef.current.loadCommunicationHistory()
   )
   const [receiverCorrections, setReceiverCorrections] = useState(
-    repositoryRef.current.loadReceiverCorrections()
+    () => repositoryRef.current.loadReceiverCorrections()
   )
   const [savedPhraseItems, setSavedPhraseItems] = useState(
-    repositoryRef.current.loadCommunicationSavedPhrases()
+    () => repositoryRef.current.loadCommunicationSavedPhrases()
   )
 
   const personalizedBoards = applyPersonalImagePreferencesToBoards(
@@ -207,12 +243,16 @@ export default function CommunicationManagementPage() {
   ].filter(Boolean).join(' ')
 
   useDidShow(() => {
+    accountForegroundRef.current = true
+    accountOperations.show()
+    if (!owner.isCurrent()) return
     const nextBoards = taroPictureLibraryStore.load()
     const nextPersonalImages =
       repositoryRef.current.loadPersonalImagePreferences()
     setBoards(nextBoards)
     setPersonalImages(nextPersonalImages)
     setPreferences(taroCommunicationPreferencesStore.load())
+    setCanRestorePatientDefaults(taroCommunicationPreferencesStore.canRestorePatientDefaults())
     setPictogramOrdering(taroPictogramOrderingStore.load())
     setAccountSession(taroCboardSessionStore.load())
     setHistoryItems(repositoryRef.current.loadCommunicationHistory())
@@ -222,38 +262,35 @@ export default function CommunicationManagementPage() {
     setSavedPhraseItems(
       repositoryRef.current.loadCommunicationSavedPhrases()
     )
-    managementServiceRef.current = createCommunicationManagementService({
-      getScopeKey: () => careScopedKey('phrase-import'),
-      canManage: canEditCareLibrary,
-      repository: repositoryRef.current,
-      boards: applyPersonalImagePreferencesToBoards(
+    managementServiceRef.current = createOwnedManagementService(applyPersonalImagePreferencesToBoards(
         nextBoards,
         nextPersonalImages,
         identityRef.current
-      )
-    })
+      ))
   })
 
   const close = () => {
     speechPreviewGenerationRef.current += 1
     cboardApiSpeechPort.stop()
-    if (preferencesChangedRef.current) {
-      void Taro.reLaunch({
-        url: '/packages/caregiver/pages/patient/index'
-      })
-      return
-    }
-    void Taro.navigateBack({ delta: 1 }).catch(() =>
-      Taro.reLaunch({
-        url: '/packages/caregiver/pages/patient/index'
-      })
-    )
+    // The retained page refreshes preferences in useDidShow. Keep its exact
+    // ordered expression and feedback instead of remounting a recovery prompt.
+    void Taro.navigateBack({ delta: 1 }).catch(() => {
+      setAccountNotice('暂时无法返回；当前编辑仍保留，请从页面入口主动打开沟通。')
+    })
   }
 
+  const settingsScopeKey = owner.keyFor('communication-settings')
   const updatePreferences = (value: CommunicationPreferences) => {
+    if (settingsScopeKey !== careScopedKey('communication-settings')) throw new Error('当前档案已切换，请重新打开设置。')
     const saved = taroCommunicationPreferencesStore.save(value)
     setPreferences(saved)
-    preferencesChangedRef.current = true
+  }
+  const restorePatientDefaults = () => {
+    if (settingsScopeKey !== careScopedKey('communication-settings')) throw new Error('当前档案已切换，请重新打开设置。')
+    const saved = taroCommunicationPreferencesStore.restorePatientDefaults()
+    if (settingsScopeKey !== careScopedKey('communication-settings')) throw new Error('当前档案已切换，请重新打开设置。')
+    setPreferences(saved)
+    return saved
   }
 
   const movePictogram = (
@@ -337,13 +374,20 @@ export default function CommunicationManagementPage() {
   const completeAccountLogin = async (
     result: CboardApiResult<CboardAccountSession>
   ) => {
+    if (!owner.isCurrent()) return false
     if (!result.ok || !result.value) {
       setAccountNotice(result.message)
       return false
     }
+    const previousSession = taroCboardSessionStore.load()
     const session = taroCboardSessionStore.save(result.value)
     if (!session) {
       setAccountNotice('登录信息无法保存，请检查设备存储后重试。')
+      // Persistence did not complete this login. Revoke only a token newly
+      // issued for it, not an already existing session or another login token.
+      if (result.value.token !== previousSession?.token) {
+        await revokeCurrentCboardSession(result.value.token)
+      }
       return false
     }
     setAccountSession(session)
@@ -374,12 +418,30 @@ export default function CommunicationManagementPage() {
   const runAccountLogin = async (
     request: () => Promise<CboardApiResult<CboardAccountSession>>
   ) => {
-    if (accountBusy) return false
+    if (!owner.isCurrent() || accountBusy || accountRequestInFlightRef.current) return false
+    const operation = accountOperations.capture()
+    if (!operation.isCurrent()) return false
+    accountRequestInFlightRef.current = true
     setAccountBusy(true)
     try {
-      return await completeAccountLogin(await request())
+      const result = await request()
+      if (!operation.isCurrent() || !owner.isCurrent()) {
+        // Abandon only the newly issued session, never a newer adopted login.
+        if (result.ok && result.value?.token &&
+            taroCboardSessionStore.load()?.token !== result.value.token) {
+          await revokeCurrentCboardSession(result.value.token)
+        }
+        return false
+      }
+      return await completeAccountLogin(result)
+    } catch (_) {
+      if (operation.isCurrent() && owner.isCurrent()) setAccountNotice('登录请求未能完成，请检查网络或设备存储后重试。')
+      return false
     } finally {
-      setAccountBusy(false)
+      if (operation.isCurrent()) {
+        accountRequestInFlightRef.current = false
+        setAccountBusy(false)
+      }
     }
   }
 
@@ -477,6 +539,7 @@ export default function CommunicationManagementPage() {
   }
 
   const syncAccount = async () => {
+    if (!owner.isCurrent()) return
     if (!accountSession || accountBusy) {
       if (!accountSession) setAccountNotice('请先登录，再同步云端数据。')
       return
@@ -487,6 +550,7 @@ export default function CommunicationManagementPage() {
         accountSession.token,
         { accountUserId: accountSession.user.id }
       )
+      if (!owner.isCurrent()) return
       applyCloudValue(result.value)
       setAccountNotice(result.message)
     } finally {
@@ -495,6 +559,7 @@ export default function CommunicationManagementPage() {
   }
 
   const uploadAccount = async () => {
+    if (!owner.isCurrent()) return
     if (!accountSession || accountBusy) {
       if (!accountSession) setAccountNotice('请先登录，再上传本机数据。')
       return
@@ -505,6 +570,7 @@ export default function CommunicationManagementPage() {
         accountSession.token,
         { accountUserId: accountSession.user.id }
       )
+      if (!owner.isCurrent()) return
       applyCloudValue(result.value)
       setAccountNotice(result.message)
     } finally {
@@ -513,13 +579,38 @@ export default function CommunicationManagementPage() {
   }
 
   const logoutAccount = async () => {
-    if (accountBusy) return
+    if (!owner.isCurrent() || accountBusy || accountRequestInFlightRef.current) return
+    const operation = accountOperations.capture()
+    if (!operation.isCurrent()) return
+    accountRequestInFlightRef.current = true
     setAccountBusy(true)
-    const revoked = !accountSession || await revokeCurrentCboardSession(accountSession.token)
-    taroCboardSessionStore.clear()
-    setAccountSession(null)
-    setAccountBusy(false)
-    setAccountNotice(revoked ? '当前设备已退出，其他设备不受影响。' : '本机已退出，但云端撤销未确认；联网后请在设备管理中撤销该设备。')
+    try {
+      const revoked = !accountSession || await revokeCurrentCboardSession(accountSession.token)
+      if (!operation.isCurrent() || !owner.isCurrent()) {
+        // Cancelling a page operation cannot undo an already completed server
+        // logout. Remove only its exact still-current credential; a new login
+        // (including the same user with a new token) must remain untouched.
+        const current = taroCboardSessionStore.load()
+        if (revoked && accountSession && current?.token === accountSession.token &&
+            current.user.id === accountSession.user.id) taroCboardSessionStore.clear()
+        return
+      }
+      if (!taroCboardSessionStore.clear()) {
+        setAccountNotice(revoked
+          ? '云端会话已撤销，但本机登录信息未能清除。请检查设备存储后重试退出。'
+          : '本机登录信息未能清除，云端撤销也未确认。请检查设备存储并联网后重试退出。')
+        return
+      }
+      setAccountSession(null)
+      setAccountNotice(revoked ? '当前设备已退出，其他设备不受影响。' : '本机已退出，但云端撤销未确认；联网后请在设备管理中撤销该设备。')
+    } catch (_) {
+      if (operation.isCurrent() && owner.isCurrent()) setAccountNotice('无法确认本机退出是否完成，请检查设备存储后重试退出。')
+    } finally {
+      if (operation.isCurrent()) {
+        accountRequestInFlightRef.current = false
+        setAccountBusy(false)
+      }
+    }
   }
 
   const deleteAccount = async () => {
@@ -731,6 +822,7 @@ export default function CommunicationManagementPage() {
   }
 
   const reusePhrase = (entry: CommunicationSavedPhraseEntry) => {
+    if (!owner.isCurrent()) return
     if (!entry.id) return
     if (
       taroCommunicationNavigationIntent.save({
@@ -773,7 +865,7 @@ export default function CommunicationManagementPage() {
 
       {view === 'phrases' && (
         <SavedPhraseManager
-          key={careScopedKey('phrase-manager')}
+          key={owner.keyFor('phrase-manager')}
           initialLifeContext={readSavedPhraseLifeContext(router.params.lifeContext)}
           service={managementServiceRef.current}
           items={savedPhraseItems}
@@ -802,6 +894,7 @@ export default function CommunicationManagementPage() {
       {view === 'settings' && (
         <>
         <CommunicationSettingsPanel
+          key={settingsScopeKey}
           boards={boards}
           value={preferences}
           pictogramOrdering={pictogramOrdering}
@@ -823,6 +916,8 @@ export default function CommunicationManagementPage() {
           speechPreviewBusy={speechPreviewBusy}
           speechPreviewNotice={speechPreviewNotice}
           onChange={updatePreferences}
+          canRestorePatientDefaults={canRestorePatientDefaults}
+          onRestorePatientDefaults={restorePatientDefaults}
           onMovePictogram={movePictogram}
           onAccountLogin={loginAccount}
           onAccountPhoneLogin={loginAccountWithPhone}

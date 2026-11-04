@@ -2,7 +2,12 @@ import { currentImageOperationEpoch } from '@cboard-communication-core/imageOper
 import {
   normalizeRuntimePictogram as normalizeCoreRuntimePictogram
 } from '@cboard-communication-core/runtimePictogram'
-import { rankPictogramCandidates } from '@cboard-communication-core/pictogramSemantics'
+import {
+  buildPictogramSemantics,
+  normalizePictogramSemantics,
+  PICTOGRAM_SEMANTICS_VERSION,
+  rankPictogramCandidates
+} from '@cboard-communication-core/pictogramSemantics'
 
 export interface RuntimePictogramSource {
   provider: string
@@ -113,7 +118,7 @@ export function resolveTrustedImageUrl(baseUrl: string, imageUrl: unknown) {
   return value === origin || value.startsWith(origin + '/') ? value : ''
 }
 
-function normalizePictogram(baseUrl: string, value: unknown): RuntimePictogram | null {
+function normalizePictogram(baseUrl: string, value: unknown, searchToken?: string): RuntimePictogram | null {
   if (!value || typeof value !== 'object') return null
 
   const raw = value as Record<string, unknown>
@@ -121,10 +126,44 @@ function normalizePictogram(baseUrl: string, value: unknown): RuntimePictogram |
 
   if (!image) return null
 
-  return normalizeCoreRuntimePictogram({
+  // Invalid evidence must not disappear and become a legacy/no-evidence item.
+  const hasSemantics = Object.prototype.hasOwnProperty.call(raw, 'semantics')
+  const semantics = hasSemantics ? normalizePictogramSemantics(raw.semantics) : null
+  if (hasSemantics && !semantics) return null
+  const normalized = normalizeCoreRuntimePictogram({
     ...raw,
     image
   }) as RuntimePictogram | null
+  if (!normalized || !searchToken || !semantics ||
+      semantics.mappingVersion === PICTOGRAM_SEMANTICS_VERSION) return normalized
+
+  // This observed old search contract is the only migration allowed here.
+  // Stored caches and unknown versions retain the shared stale-evidence guard.
+  if (semantics.mappingVersion !== '2026-10-18.1') return null
+  const source = normalized.source
+  const equalText = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()
+  const rawLabels = raw.labels as Record<string, unknown> | undefined
+  const sourceLabels = rawLabels && rawLabels[semantics.sourceLanguage]
+  if (source.provider !== 'arasaac' || !/^\d+$/.test(source.originalId) ||
+      image !== baseUrl + `/pictograms/arasaac/${source.originalId}/image` ||
+      !equalText(searchToken, semantics.queryText) || semantics.relation === 'conflict' ||
+      !semantics.sourceLabels.length || !Array.isArray(sourceLabels) ||
+      !semantics.sourceLabels.every(label => sourceLabels.some(value => typeof value === 'string' && equalText(label, value)))) return null
+
+  // Rebuild from source identity/labels, not old ranking or concept claims.
+  const rebuilt = buildPictogramSemantics({
+    token: searchToken,
+    // Old lookup text is also untrusted evidence (e.g. apple for 回家).
+    // Audited IDs and source concepts remain available to the shared ranker.
+    query: searchToken,
+    locale: semantics.sourceLanguage,
+    provider: source.provider,
+    originalId: source.originalId,
+    sourceLabels: semantics.sourceLabels,
+    sourceDefinitions: semantics.sourceDefinitions,
+    sourceCategories: semantics.sourceCategories
+  })
+  return { ...normalized, semantics: { ...rebuilt, requiresReview: true } }
 }
 
 export function createPictogramSearchPort(
@@ -164,7 +203,7 @@ export function createPictogramSearchPort(
             if (!item || typeof item !== 'object') return null
             const raw = item as Record<string, unknown>
             const token = String(raw.token || '').trim()
-            const pictogram = normalizePictogram(apiBaseUrl, raw.pictogram)
+            const pictogram = normalizePictogram(apiBaseUrl, raw.pictogram, token)
             return token && pictogram ? { token, pictogram } : null
           })
           .filter((item): item is PictogramSearchResult => Boolean(item))
@@ -174,7 +213,9 @@ export function createPictogramSearchPort(
 
         return {
           ok: true,
-          message: results.length ? '已找到候选图，请照护者确认。' : '暂时没有找到合适图片。',
+          message: results.length ? '已找到候选图，请照护者确认。' : payloadResults.length
+            ? '返回的候选未通过来源、版本或词义核验，尚未采用；请重新搜索或选择图片。'
+            : '暂时没有找到合适图片。',
           value: results
         }
       } catch (error) {

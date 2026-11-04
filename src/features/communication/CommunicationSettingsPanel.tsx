@@ -58,6 +58,8 @@ interface CommunicationSettingsPanelProps {
   speechPreviewBusy: boolean
   speechPreviewNotice: string
   onChange: (value: CommunicationPreferences) => void
+  canRestorePatientDefaults?: boolean
+  onRestorePatientDefaults?: () => CommunicationPreferences
   onMovePictogram: (
     boardId: string,
     tileId: string,
@@ -154,6 +156,8 @@ export default function CommunicationSettingsPanel({
   speechPreviewBusy,
   speechPreviewNotice,
   onChange,
+  canRestorePatientDefaults = false,
+  onRestorePatientDefaults,
   onMovePictogram,
   onAccountLogin,
   onAccountPhoneLogin,
@@ -179,11 +183,13 @@ export default function CommunicationSettingsPanel({
   const [pendingValue, setPendingValue] = useState<CommunicationPreferences | null>(null)
   const [saveNotice, setSaveNotice] = useState('')
   const [saveFailed, setSaveFailed] = useState(false)
+  const [restoreFailed, setRestoreFailed] = useState(false)
   const value = pendingValue || savedValue
   const save = (next: CommunicationPreferences) => {
     setPendingValue(next)
     setSaveNotice('正在核对本机保存…')
     setSaveFailed(false)
+    setRestoreFailed(false)
     try {
       onChange(next)
       setPendingValue(null)
@@ -192,6 +198,22 @@ export default function CommunicationSettingsPanel({
       setSaveFailed(true)
       setSaveNotice('设置尚未核对保存，修改保留在此页面；离开后可能仍为上次设置。')
       void Taro.pageScrollTo({ selector: '#preferences-save-status', duration: 0 }).catch(() => {})
+    }
+  }
+  const restoreDefaults = () => {
+    if (!canRestorePatientDefaults || !onRestorePatientDefaults) return
+    setSaveFailed(false)
+    setRestoreFailed(false)
+    setSaveNotice('正在核对患者默认…')
+    try {
+      const restored = onRestorePatientDefaults()
+      if (!restored) throw new Error('患者默认尚未核对保存')
+      setPendingValue(null)
+      setSaveNotice('已恢复患者默认并保存在本机；未修改共享档案。')
+    } catch (_) {
+      setSaveFailed(true)
+      setRestoreFailed(true)
+      setSaveNotice('恢复患者默认尚未核对保存，请重试；未修改共享档案。')
     }
   }
   const patch = (changes: Partial<CommunicationPreferences>) => save({ ...value, ...changes })
@@ -230,10 +252,17 @@ export default function CommunicationSettingsPanel({
         </View>
       </View>
 
-      <View role='status' id='preferences-save-status'>
+      <View role='status' aria-role={saveFailed ? 'alert' : undefined} aria-label={saveNotice || undefined} id='preferences-save-status'>
         <Text>{saveNotice}</Text>
-        {saveFailed && <Button onClick={() => pendingValue && save(pendingValue)}>重试保存设置</Button>}
+        {saveFailed && <Button onClick={() => restoreFailed ? restoreDefaults() : pendingValue && save(pendingValue)}>{restoreFailed ? '重试恢复患者默认' : '重试保存设置'}</Button>}
       </View>
+      {!!onRestorePatientDefaults && <View className='settings-group'>
+        <Text className='settings-row__label'>恢复患者默认</Text>
+        <Text className='section-heading__hint'>只解除本机字号、图卡密度和语速覆盖，继续跟随患者默认；其他设置不变。</Text>
+        {!canRestorePatientDefaults && <Text>尚未读取当前档案的患者默认，请先打开或同步档案。</Text>}
+        <Button id='restore-patient-defaults-button' disabled={!canRestorePatientDefaults || !!pendingValue}
+          onClick={restoreDefaults}>恢复患者默认</Button>
+      </View>}
       <AccountSyncPanel
         configured={accountConfigured}
         session={accountSession}

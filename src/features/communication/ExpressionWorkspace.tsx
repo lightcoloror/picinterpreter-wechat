@@ -401,7 +401,7 @@ export default function ExpressionWorkspace({
       setIsGeneratingAi(false)
     }
     if (!pageActiveRef.current || candidatesRejectedRef.current || restorationMutedRef.current) {
-      candidateAutoplayControllerRef.current?.cancel()
+      candidateAutoplayControllerRef.current?.cancel({ stopActivePlayback: pageActiveRef.current })
       return
     }
     if (aiPendingRef.current) return
@@ -424,6 +424,7 @@ export default function ExpressionWorkspace({
   useEffect(() => {
     pageActiveRef.current = true
     return () => {
+      const wasActive = pageActiveRef.current
       pageActiveRef.current = false
       shareGenerationRef.current += 1
       sharePendingRef.current = false
@@ -435,7 +436,7 @@ export default function ExpressionWorkspace({
       isSpeakingRef.current = false
       aiGenerationRef.current += 1
       aiPendingRef.current = false
-      stopExpressionPlayback(wechatSpeechPort, wechatTileAudioPort)
+      if (wasActive) stopExpressionPlayback(wechatSpeechPort, wechatTileAudioPort)
     }
   }, [])
 
@@ -499,8 +500,13 @@ export default function ExpressionWorkspace({
     if (aiContextRef.current === textAi.contextKey) return
     aiContextRef.current = textAi.contextKey
     invalidatePendingAi()
-    candidateAutoplayControllerRef.current?.cancel()
-    stopSpeechPlayback()
+    candidateAutoplayControllerRef.current?.cancel({ stopActivePlayback: false })
+    if (pageActiveRef.current) stopSpeechPlayback()
+    else {
+      speechGenerationRef.current += 1
+      isSpeakingRef.current = false
+      setIsSpeaking(false)
+    }
   }, [textAi.contextKey])
 
   const handleEditSelectedTile = (

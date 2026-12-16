@@ -1,15 +1,16 @@
 import {
   MAX_DIALECT_AUDIO_DURATION_MS,
-  normalizeDialectAudioRecognitionResponse,
   validateDialectAudioFile,
   type DialectAudioRecognitionResponse
 } from '@cboard-communication-core/dialectAudioRecognition'
 import { getCommunicationEnhancementLimitMessage } from './communicationEnhancementError'
+import type { createWechatAudioOutbox } from './wechatAudioOutbox'
 
 export interface DialectAudioRecognitionResult {
   ok: boolean
   message: string
   value?: DialectAudioRecognitionResponse
+  audioId?: string
 }
 
 export interface DialectAudioRecorderStopEvent {
@@ -44,13 +45,8 @@ interface DialectAudioRecognitionDependencies {
   getAuthToken: () => string
   getRecorderManager: () => DialectAudioRecorderManager
   getFileSize: (filePath: string) => Promise<number>
-  uploadFile: (options: {
-    url: string
-    filePath: string
-    name: 'audio'
-    header: Record<string, string>
-    timeout: number
-  }) => Promise<{ statusCode: number; data: unknown }>
+  getAccountScope: () => string
+  outbox: ReturnType<typeof createWechatAudioOutbox<DialectAudioRecognitionResponse>>
   unlinkFile: (filePath: string) => Promise<void>
   setTimer: (
     callback: () => void,
@@ -68,7 +64,6 @@ interface ActiveRequest {
   cancelled: boolean
   stopping: boolean
   phase: 'recording' | 'uploading'
-  tempFilePath: string
   cancelTimer: ReturnType<typeof setTimeout> | null
   handleStart: () => void
   handleStop: (event: DialectAudioRecorderStopEvent) => void
@@ -79,13 +74,13 @@ export interface DialectAudioRecognitionPort {
   readonly configured: boolean
   start(options: {
     consent: boolean
+    turn?: { turnId: string; generation: number }
   }): Promise<DialectAudioRecognitionResult>
   stop(): void
   cancel(): void
 }
 
 const RECORDING_DURATION_MS = 30_000
-const UPLOAD_TIMEOUT_MS = 45_000
 
 function normalizeBaseUrl(value: string) {
   return String(value || '').trim().replace(/\/+$/, '')
@@ -95,7 +90,7 @@ function hasHttpOrigin(value: string) {
   return /^https?:\/\/[^/]+/i.test(value)
 }
 
-function parseResponseData(value: unknown): Record<string, unknown> | null {
+export function parseDialectResponseData(value: unknown): Record<string, unknown> | null {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>
   }
@@ -110,7 +105,7 @@ function parseResponseData(value: unknown): Record<string, unknown> | null {
   }
 }
 
-function getErrorMessage(statusCode: number, responseData: unknown) {
+export function getDialectRecognitionErrorMessage(statusCode: number, responseData: unknown) {
   const limitMessage = getCommunicationEnhancementLimitMessage(
     statusCode,
     responseData,
@@ -127,6 +122,12 @@ function getErrorMessage(statusCode: number, responseData: unknown) {
     return '服务端尚未配置粤语录音识别，请继续手工输入。'
   }
   return '粤语录音识别暂时不可用，请继续手工输入。'
+}
+
+export class DialectRecognitionRequestError extends Error {
+  constructor(readonly statusCode: number, readonly data: unknown) {
+    super('Dialect recognition request failed')
+  }
 }
 
 export function createDialectAudioRecognitionPort(
@@ -186,9 +187,14 @@ export function createDialectAudioRecognitionPort(
       message: '粤语录音识别已取消。'
     })
 
+    if (request.phase === 'uploading') {
+      clearActive(request)
+      return
+    }
     if (request.phase === 'recording') {
       try {
-        request.manager.stop()
+        if (!request.stopping) request.manager.stop()
+        if (active !== request || request.phase !== 'recording') return
         request.cancelTimer = dependencies.setTimer(
           () => clearActive(request),
           dependencies.cancelCleanupDelayMs
@@ -202,7 +208,7 @@ export function createDialectAudioRecognitionPort(
   return {
     configured,
 
-    start({ consent }) {
+    start({ consent, turn }) {
       if (!consent) {
         return Promise.resolve({
           ok: false,
@@ -216,7 +222,8 @@ export function createDialectAudioRecognitionPort(
         })
       }
       const token = String(dependencies.getAuthToken() || '').trim()
-      if (!token) {
+      const accountScope = dependencies.getAccountScope()
+      if (!token || !accountScope) {
         return Promise.resolve({
           ok: false,
           message: '登录后可使用粤语录音识别，当前仍可手工输入。'
@@ -249,23 +256,16 @@ export function createDialectAudioRecognitionPort(
         const handleStop = (event: DialectAudioRecorderStopEvent) => {
           void (async () => {
             const filePath = String(event.tempFilePath || '').trim()
-            request.tempFilePath = filePath
+            if (active !== request || request.phase !== 'recording') return
             request.phase = 'uploading'
-            if (request.cancelTimer) {
-              dependencies.clearTimer(request.cancelTimer)
-              request.cancelTimer = null
-            }
-
-            if (
-              request.cancelled ||
-              active !== request ||
-              request.generation !== requestGeneration
-            ) {
+            if (request.cancelled || request.generation !== generation) {
               await safeUnlink(filePath)
               clearActive(request)
               return
             }
 
+            const isCurrent = () => active === request && !request.cancelled &&
+              request.generation === generation && dependencies.getAccountScope() === accountScope
             try {
               const duration = Number(event.duration)
               if (
@@ -273,6 +273,7 @@ export function createDialectAudioRecognitionPort(
                 (duration < 0 ||
                   duration > MAX_DIALECT_AUDIO_DURATION_MS)
               ) {
+                await safeUnlink(filePath)
                 settle(request, {
                   ok: false,
                   message: '录音时长无效，请重新录制。'
@@ -288,7 +289,9 @@ export function createDialectAudioRecognitionPort(
                 type: 'audio/mpeg',
                 size: fileSize
               })
+              if (!isCurrent()) return
               if (!filePath || !validation.valid) {
+                await safeUnlink(filePath)
                 settle(request, {
                   ok: false,
                   message:
@@ -297,72 +300,40 @@ export function createDialectAudioRecognitionPort(
                 return
               }
 
-              const response = await dependencies.uploadFile({
-                url: apiBaseUrl + '/gpt/communication/dialect-asr',
-                filePath,
-                name: 'audio',
-                header: {
-                  Authorization: `Bearer ${token}`
-                },
-                timeout: UPLOAD_TIMEOUT_MS
-              })
-              if (
-                request.cancelled ||
-                active !== request ||
-                request.generation !== requestGeneration
-              ) {
-                return
-              }
-              if (
-                response.statusCode < 200 ||
-                response.statusCode >= 300
-              ) {
-                settle(request, {
-                  ok: false,
-                  message: getErrorMessage(
-                    response.statusCode,
-                    response.data
-                  )
-                })
-                return
-              }
-
-              const payload = parseResponseData(response.data)
-              const value =
-                normalizeDialectAudioRecognitionResponse(payload || {})
+              const audioId = dependencies.outbox.enqueue(accountScope, filePath, fileSize, turn)
+              const value = await dependencies.outbox.run(audioId)
+              if (!isCurrent()) return
               if (!value) {
-                settle(request, {
-                  ok: false,
-                  message:
-                    '服务端返回的粤语识别结果无效，请继续手工输入。'
-                })
+                settle(request, { ok: false, message: '录音已保存，将在可连接时重试。' })
                 return
               }
 
               settle(request, {
                 ok: true,
                 message: '粤语识别原文已返回，请人工确认。',
-                value
+                value,
+                audioId
               })
             } catch (error) {
-              settle(request, {
+              if (isCurrent()) settle(request, {
                 ok: false,
-                message:
-                  '粤语录音读取或上传失败，请检查网络后重试。'
+                message: error instanceof DialectRecognitionRequestError
+                  ? getDialectRecognitionErrorMessage(error.statusCode, error.data)
+                  : '粤语录音保存或识别失败，请检查存储空间或网络。'
               })
             } finally {
-              await safeUnlink(filePath)
+              if (!request.settled) settle(request, { ok: false, message: '粤语录音识别已取消。' })
               clearActive(request)
             }
           })()
         }
 
         const handleError = () => {
+          if (active !== request || request.phase !== 'recording') return
           settle(request, {
             ok: false,
             message: '粤语录音失败，请检查麦克风权限后重试。'
           })
-          void safeUnlink(request.tempFilePath)
           clearActive(request)
         }
 
@@ -374,7 +345,6 @@ export function createDialectAudioRecognitionPort(
           cancelled: false,
           stopping: false,
           phase: 'recording',
-          tempFilePath: '',
           cancelTimer: null,
           handleStart,
           handleStop,

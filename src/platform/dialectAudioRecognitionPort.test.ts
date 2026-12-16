@@ -2,9 +2,16 @@ import { describe, expect, test, vi } from 'vitest'
 
 import {
   createDialectAudioRecognitionPort,
+  DialectRecognitionRequestError,
+  parseDialectResponseData,
   type DialectAudioRecorderError,
   type DialectAudioRecorderStopEvent
 } from './dialectAudioRecognitionPort'
+import {
+  normalizeDialectAudioRecognitionResponse,
+  type DialectAudioRecognitionResponse
+} from '@cboard-communication-core/dialectAudioRecognition'
+import { createWechatAudioOutbox, type AudioOutboxEntry } from './wechatAudioOutbox'
 
 function createHarness() {
   let onStop:
@@ -39,7 +46,33 @@ function createHarness() {
       providerProcessing: true
     })
   }))
-  const unlinkFile = vi.fn(async () => {})
+  const unlinkFile = vi.fn(async (_path: string) => {})
+  const saveFile = vi.fn(async (_temp: string, _saved: string) => {})
+  const uploadChunk = vi.fn(async (entry: AudioOutboxEntry<DialectAudioRecognitionResponse>, data: ArrayBuffer) => ({
+    statusCode: 200, uploadOffset: entry.uploadOffset + data.byteLength
+  }))
+  let entries: AudioOutboxEntry<DialectAudioRecognitionResponse>[] = []
+  const outbox = createWechatAudioOutbox<DialectAudioRecognitionResponse>({
+    getAccountScope: () => 'acct',
+    load: () => entries,
+    save: value => { entries = structuredClone(value) },
+    createId: () => 'audio-1',
+    pathFor: () => 'wxfile://usr/saved.mp3',
+    saveFile,
+    fileExists: async () => saveFile.mock.calls.length > 0,
+    sha256: async () => 'hash',
+    readFile: async (_path, _offset, length) => new ArrayBuffer(length),
+    unlink: unlinkFile,
+    upload: uploadChunk,
+    recognize: async () => {
+      const result = await uploadFile()
+      if (result.statusCode >= 300) throw new DialectRecognitionRequestError(result.statusCode, result.data)
+      const value = normalizeDialectAudioRecognitionResponse(parseDialectResponseData(result.data) || {})
+      if (!value) throw new Error('Invalid test response')
+      return { result: value }
+    },
+    now: () => 1000
+  })
   const getRecorderManager = vi.fn(() => manager)
   const getFileSize = vi.fn(async () => 4096)
   const port = createDialectAudioRecognitionPort({
@@ -47,7 +80,8 @@ function createHarness() {
     getAuthToken: () => 'session-token',
     getRecorderManager,
     getFileSize,
-    uploadFile,
+    getAccountScope: () => 'acct',
+    outbox,
     unlinkFile,
     setTimer: setTimeout,
     clearTimer: clearTimeout,
@@ -60,6 +94,9 @@ function createHarness() {
     getRecorderManager,
     getFileSize,
     uploadFile,
+    saveFile,
+    uploadChunk,
+    entries: () => entries,
     unlinkFile,
     finish: (event: DialectAudioRecorderStopEvent) => onStop?.(event),
     fail: () => onError?.({ errMsg: 'record failed' })
@@ -102,6 +139,7 @@ describe('dialect audio recognition port', () => {
     await expect(result).resolves.toEqual({
       ok: true,
       message: '粤语识别原文已返回，请人工确认。',
+      audioId: 'audio-1',
       value: {
         text: '我想饮水',
         dialect: 'cantonese',
@@ -113,19 +151,12 @@ describe('dialect audio recognition port', () => {
       }
     })
     expect(harness.getFileSize).not.toHaveBeenCalled()
-    expect(harness.uploadFile).toHaveBeenCalledWith({
-      url:
-        'https://api.example.test/gpt/communication/dialect-asr',
-      filePath: 'wxfile://caregiver.mp3',
-      name: 'audio',
-      header: {
-        Authorization: 'Bearer session-token'
-      },
-      timeout: 45_000
-    })
-    expect(harness.unlinkFile).toHaveBeenCalledWith(
-      'wxfile://caregiver.mp3'
+    expect(harness.saveFile).toHaveBeenCalledWith('wxfile://caregiver.mp3', 'wxfile://usr/saved.mp3')
+    expect(harness.uploadChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ filePath: 'wxfile://usr/saved.mp3', sha256: 'hash', uploadOffset: 0 }),
+      expect.any(ArrayBuffer)
     )
+    expect(harness.unlinkFile).toHaveBeenCalledWith('wxfile://usr/saved.mp3')
   })
 
   test('accepts the Volcengine bigmodel response through the same review flow', async () => {
@@ -153,6 +184,7 @@ describe('dialect audio recognition port', () => {
     await expect(result).resolves.toEqual({
       ok: true,
       message: '粤语识别原文已返回，请人工确认。',
+      audioId: 'audio-1',
       value: {
         text: '我想饮水',
         dialect: 'cantonese',
@@ -203,6 +235,20 @@ describe('dialect audio recognition port', () => {
       ok: false,
       message: '服务端尚未配置粤语录音识别，请继续手工输入。'
     })
+  })
+
+  test('keeps the saved audio and upload offset when recognition fails', async () => {
+    const harness = createHarness()
+    harness.uploadFile.mockRejectedValueOnce(new Error('offline'))
+    const result = harness.port.start({ consent: true })
+    harness.finish({ tempFilePath: 'wxfile://caregiver.mp3', duration: 800, fileSize: 2048 })
+
+    await expect(result).resolves.toMatchObject({ ok: false })
+    expect(harness.unlinkFile).not.toHaveBeenCalled()
+    expect(harness.entries()).toEqual([expect.objectContaining({
+      audioId: 'audio-1', accountScope: 'acct', filePath: 'wxfile://usr/saved.mp3',
+      totalBytes: 2048, sha256: 'hash', status: 'RETRY_WAIT', uploadOffset: 2048, retryAt: 3000
+    })])
   })
 
   test('keeps manual input available after the monthly quota is used', async () => {

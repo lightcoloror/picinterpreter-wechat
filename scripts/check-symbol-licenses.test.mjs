@@ -47,4 +47,58 @@ assert.equal(run([reviewed], false).status, 0)
 const pendingEmergency = run([reviewed], true)
 assert.equal(pendingEmergency.status, 1)
 assert.match(pendingEmergency.stderr, /Emergency pending-emergency \(arasaac\) is pending/)
-console.log('Reviewed sources pass; unknown, missing provenance and provider mismatch fail closed.')
+assert.equal(spawnSync(process.execPath, [script, '--require-frozen-release'], { windowsHide: true }).status, 1)
+
+const reviewFile = path.join(fixture, 'compliance/symbol-release-review.json')
+const review = JSON.parse(readFileSync(reviewFile, 'utf8'))
+const file = 'assets/cboard-default/synthetic.png'
+const bytes = 'synthetic frozen image bytes'
+mkdirSync(path.dirname(path.join(fixture, 'src', file)), { recursive: true })
+writeFileSync(path.join(fixture, 'src', file), bytes)
+const asset = {
+  releaseId: 'release-1', assetId: 'cup', file,
+  sha256: createHash('sha256').update(bytes).digest('hex'),
+  sourceRef: 'synthetic:cup', sourceLicense: 'synthetic', reviewVersion: 'review-1',
+  status: 'approved', abstainEligibility: true
+}
+const template = {
+  releaseId: 'release-1', templateId: 'two-cups', reviewVersion: 'review-1',
+  status: 'approved', kinds: ['quantity'], text: '两杯', assetIds: ['cup', 'cup']
+}
+const release = { releaseId: 'release-1', assets: [asset], revokedSourceRefs: [], templates: [template] }
+function runFrozen(overrides) {
+  writeFileSync(reviewFile, JSON.stringify({ ...review, frozenRelease: { ...release, ...overrides } }))
+  return run([reviewed], false)
+}
+
+assert.equal(runFrozen({}).status, 0)
+const sourceFile = path.join(sourceDirectory, 'boards.json')
+const generatedManifest = path.join(fixture, 'src/generated/cboardDefaultBoards.manifest.json')
+const explicitSource = [script, `--source-boards=${sourceFile}`, '--require-frozen-release']
+const checkExplicitSource = () => spawnSync(process.execPath, explicitSource, { encoding: 'utf8', windowsHide: true })
+writeFileSync(generatedManifest, JSON.stringify({ boardsSha256: '0'.repeat(64) }))
+assert.match(checkExplicitSource().stderr, /do not match the generated boards provenance hash/)
+writeFileSync(generatedManifest, JSON.stringify({
+  boardsSha256: createHash('sha256').update(readFileSync(sourceFile)).digest('hex')
+}))
+assert.equal(checkExplicitSource().status, 0)
+
+for (const [overrides, message] of [
+  [{ releaseId: 'different-release' }, /invalid identity/],
+  [{ assets: [{ ...asset, sha256: '0'.repeat(64) }] }, /does not match its SHA-256/],
+  [{ assets: [{ ...asset, status: 'unchecked' }] }, /asset cup is unchecked/],
+  [{ assets: [{ ...asset, status: 'revoked' }] }, /asset cup is unchecked, revoked/],
+  [{ revokedSourceRefs: [asset.sourceRef] }, /has a revoked source/],
+  [{ templates: [{ ...template, reviewVersion: '' }] }, /template is unapproved/],
+  [{ templates: [{ ...template, status: 'revoked' }] }, /template is unapproved/],
+  [{ templates: [{ ...template, assetIds: ['absent'] }] }, /references invalid assets/]
+]) {
+  const result = runFrozen(overrides)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, message)
+}
+writeFileSync(path.join(fixture, 'src', file), 'changed image bytes, same asset ID')
+const drift = runFrozen({})
+assert.equal(drift.status, 1)
+assert.match(drift.stderr, /does not match its SHA-256/)
+console.log('Legacy licensing, emergency provenance and frozen release checks passed.')

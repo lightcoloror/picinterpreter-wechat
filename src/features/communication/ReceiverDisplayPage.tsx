@@ -22,6 +22,7 @@ import type {
 } from './receiverSession'
 import PatientActionButton from './PatientActionButton'
 import PictogramImage from '../../components/PictogramImage'
+import { useFrozenSymbolDisplay } from '../../platform/useFrozenSymbolDisplay'
 
 interface ReceiverDisplayPageProps {
   items: CommunicationOutputItem[]
@@ -40,7 +41,7 @@ interface ReceiverDisplayPageProps {
 }
 
 export default function ReceiverDisplayPage({
-  items,
+  items: proposedItems,
   recordId,
   speechText,
   sequence = [],
@@ -51,9 +52,10 @@ export default function ReceiverDisplayPage({
   onFeedback,
   onClose
 }: ReceiverDisplayPageProps) {
+  const { items, frozenTextOnly } = useFrozenSymbolDisplay(proposedItems, speechText)
   const reading = buildReceiverReading(speechText, sequence, items)
   const [segmentIndex, setSegmentIndex] = useState<number | null>(startSegmented && reading.canSegment ? 0 : null)
-  const segment = segmentIndex === null ? null : reading.segments[segmentIndex]
+  const segment = segmentIndex === null || frozenTextOnly ? null : reading.segments[segmentIndex]
   const visibleItems = segment ? segment.itemIndices.map(index => items[index]) : items
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [speechNotice, setSpeechNotice] = useState('')
@@ -154,7 +156,7 @@ export default function ReceiverDisplayPage({
   }
 
   const handleShare = async () => {
-    if (disposedRef.current || sharePendingRef.current) return
+    if (disposedRef.current || sharePendingRef.current || !items.length) return
     const generation = ++shareGenerationRef.current
     const isCurrent = () => !disposedRef.current && generation === shareGenerationRef.current
     sharePendingRef.current = true
@@ -186,18 +188,18 @@ export default function ReceiverDisplayPage({
       <View className='receiver-display__header'>
         <Text className='receiver-display__eyebrow'>图语家 · 接收理解</Text>
         <Text className='receiver-display__title'>
-          {isSpeaking ? '正在朗读' : '请看原句和图片'}
+          {isSpeaking ? '正在朗读' : frozenTextOnly ? '请看原句' : '请看原句和图片'}
         </Text>
-        <Text className='receiver-display__hint'>本页展示原句与已确认的图片序列</Text>
+        {!frozenTextOnly && <Text className='receiver-display__hint'>本页展示原句与已确认的图片序列</Text>}
       </View>
 
       <View className='receiver-reading' id='receiver-reading'>
         <Text className='receiver-reading__original'>{speechText}</Text>
-        <PatientActionButton action={PATIENT_ACTION_IDS.fullscreen} id='receiver-reading-toggle'
+        {!frozenTextOnly && <PatientActionButton action={PATIENT_ACTION_IDS.fullscreen} id='receiver-reading-toggle'
           label={segment ? '看整句' : '一段一段看'} ariaLabel={segment ? '返回完整原句和图片' : '按原文分段阅读'}
           disabled={!segment && !reading.canSegment} onClick={() => changeReading(segment ? null : 0)}
-        />
-        {!reading.canSegment && <Text>{reading.reason}</Text>}
+        />}
+        {!frozenTextOnly && !reading.canSegment && <Text>{reading.reason}</Text>}
         {segment && <View>
           <Text>第 {segmentIndex! + 1} / {reading.segments.length} 段：{segment.text}</Text>
           <PatientActionButton action={PATIENT_ACTION_IDS.moveLeft} id='receiver-reading-previous'
@@ -208,7 +210,7 @@ export default function ReceiverDisplayPage({
           />
         </View>}
       </View>
-      <ScrollView
+      {!frozenTextOnly && <ScrollView
         id='receiver-display-sequence'
         className='receiver-display__grid'
         scrollX
@@ -230,7 +232,7 @@ export default function ReceiverDisplayPage({
             <Text className='receiver-display__label'>{item.label}</Text>
           </View>
         ))}
-      </ScrollView>
+      </ScrollView>}
 
       {attributedItems.length > 0 && (
         <View

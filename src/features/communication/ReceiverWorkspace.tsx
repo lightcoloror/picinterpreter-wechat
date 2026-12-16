@@ -48,6 +48,7 @@ import { wechatSpeechPort } from '../../platform/taroSpeechPort'
 import BoardNavigator from './BoardNavigator'
 import PatientActionButton from './PatientActionButton'
 import PictogramImage from '../../components/PictogramImage'
+import { useFrozenSymbolDisplay } from '../../platform/useFrozenSymbolDisplay'
 import ImageRepairControls from '../../components/ImageRepairControls'
 import MissingTokenQueue, {
   type MissingTokenOnlineResult,
@@ -166,6 +167,9 @@ export default function ReceiverWorkspace({
   )
   const [session, setSession] = useState(() =>
     (initialState && initialState.session) || createEmptyReceiverSession()
+  )
+  const { items: previewItems, frozenTextOnly, freezeEnabled } = useFrozenSymbolDisplay(
+    session.outputPreview, session.inputText
   )
   const [segmentationDraft, setSegmentationDraft] = useState(
     (initialState && initialState.segmentationDraft) || ''
@@ -1539,7 +1543,9 @@ export default function ReceiverWorkspace({
                   className='review-row__symbol'
                   id={`review-pictogram-${item.tile ? item.tile.id : 'missing'}`}
                 >
-                  {item.tile ? (
+                  {freezeEnabled ? (
+                    <Text>{item.token}</Text>
+                  ) : item.tile ? (
                     <PictogramImage localOnly
                       className='review-row__image'
                       src={item.tile.tile.image}
@@ -1788,8 +1794,10 @@ export default function ReceiverWorkspace({
           </View>
 
           <View className='receiver-preview'>
-            {session.outputPreview.length ? (
-              session.outputPreview.map((item, index) => (
+            {frozenTextOnly ? (
+              <Text className='receiver-preview__empty'>{session.inputText}</Text>
+            ) : previewItems.length ? (
+              previewItems.map((item, index) => (
                 <View className='receiver-preview__item' key={`${item.id}-${index}`}>
                   <PictogramImage localOnly
                     className='receiver-preview__image'

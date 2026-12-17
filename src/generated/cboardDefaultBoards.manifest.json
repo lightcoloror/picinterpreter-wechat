@@ -1,7 +1,7 @@
 {
   "version": 1,
   "source": "cboard/src/api/boards.json#advanced + zh-CN.json + zh-CN.aac-review.json",
-  "boardsSha256": "ebf71001ad0c9252397c23251ba4dd82a7e5992536d6f24dbcbf350b0f50ee36",
+  "boardsSha256": "79ea18e9b1260c2189f3de1e446e7d38256293ab829b322f9d731a1c74c9de38",
   "translationsSha256": "7fe667c1684cd4ef1996a833e27e59d6dddb059a77bc6095e26db15c04f08ba3",
   "reviewedTranslationsSha256": "8a20d8b4f7f5e8b6984b2add875aac45de8109bd3192753c2c7bf64b020566da",
   "boardCount": 47,

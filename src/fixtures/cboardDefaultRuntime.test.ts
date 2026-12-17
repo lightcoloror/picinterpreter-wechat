@@ -17,7 +17,8 @@ const TILE_FIELDS = [
   'communicationSynonyms',
   'pictogramProvider',
   'pictogramOriginalId',
-  'communicationExcludeTokens'
+  'communicationExcludeTokens',
+  'sourceImage'
 ]
 
 function projectRecord(

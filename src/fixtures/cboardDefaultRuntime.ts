@@ -4,6 +4,7 @@ interface CboardDefaultTileSource {
   labelKey: string
   vocalization: string
   image: string
+  sourceImage?: string
   backgroundColor: string
   loadBoard: string
   communicationCategory?: string

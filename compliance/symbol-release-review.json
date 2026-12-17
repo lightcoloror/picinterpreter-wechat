@@ -1,25 +1,40 @@
 {
   "version": 1,
   "intent": "在购买和提审前明确内置图符的发布许可状态，避免把技术构建成功误认为可以合法发布。",
-  "decision": "正式发布检查只接受 status=approved。2026-12-17（UTC+08:00）人工批准 ARASAAC 113 张默认图卡及应急图符 uncomfortable，以及 CBoard 17 张默认图卡。",
-  "reason": "ARASAAC 采用 CC BY-NC-SA 4.0，含非商业限制；17 个 CBoard 分类图符缺少逐图明确许可证据。",
+  "decision": "正式发布检查只接受 status=approved。2026-12-17（UTC+08:00）用户批准当前清单内的图语家自研图卡和按实际来源修正的 Picom、Jellow、ARASAAC 图卡，并确认同步计数。ARASAAC 与 CBoard 的既有批准载于各来源条目。",
+  "reason": "ARASAAC 采用 CC BY-NC-SA 4.0，含非商业限制。17 个 CBoard 分类图符缺少逐图明确许可证据。各来源按已有归因记录保留署名与适用许可信息。",
   "evidence": "THIRD_PARTY_NOTICES.md、CBoard 默认 boards.json、逐图卡归因规则及生成清单。",
-  "effectiveScope": "微信小程序随包的 46 个默认板、888 个图卡和 814 张去重图片。2026-10-12 由 Codex（GPT-6）接回13个既有Mulberry素材图卡；2026-10-14由Codex（运行模型未独立核实）补入翻身、洗脸、洗手3个已有Mulberry素材图卡。2026-10-15由Codex（运行模型未独立核实）同步既有Mulberry洗手液图卡的计数与归因清单。来源与许可条件不变，其他待审核状态不变。 2026-10-16 Codex（GPT-6）复用2张Mulberry开门/开罐头及1张ARASAAC女性指代图，现为891张图卡、817张去重图片（含1张旧确认记录兼容图）；仅更新数量与来源，不改变许可审批状态。 2026-10-17 Codex（运行模型未独立核实）复用既有 Mulberry hot.svg 增加物体温度图卡，现为 892 张图卡、818 张去重图片；个人吃饭图卡仅作本地恢复验证，不纳入默认包。仅更新数量与来源，保留全部既有许可审批状态。",
+  "effectiveScope": "微信小程序随包的 47 个默认板、990 个图卡和 841 张去重默认板图片，另含 1 张兼容既有记录的图片。应急图符单列审核。",
   "providers": {
     "mulberry": {
       "status": "approved",
-      "expectedTileCount": 816,
+      "expectedTileCount": 845,
       "condition": "保留署名并遵守 CC BY-SA 4.0。"
     },
     "arasaac": {
       "status": "approved",
-      "expectedTileCount": 113,
-      "condition": "2026-12-17（UTC+08:00）用户人工批准正式发布范围内的 113 张默认图卡及应急图符 uncomfortable。按归因记录保留署名与许可信息。"
+      "expectedTileCount": 114,
+      "condition": "2026-12-17（UTC+08:00）用户人工批准正式发布范围内的 113 张默认图卡及应急图符 uncomfortable。同日按实际来源纳入 wait-12085.png 对应的 1 个卡位并记入用户批准，合计 114 个默认卡位。按归因记录保留署名与许可信息，等待图卡沿用其 OpenSymbols 版本的 CC BY-NC-SA 3.0 归因记录。"
     },
     "cboard": {
       "status": "approved",
       "expectedTileCount": 17,
       "condition": "2026-12-17（UTC+08:00）用户人工批准正式发布范围内的 17 张默认图卡。按归因记录保留来源信息。"
+    },
+    "tuyujia": {
+      "status": "approved",
+      "expectedTileCount": 10,
+      "condition": "2026-12-17（UTC+08:00）用户人工批准随包的图语家自研图卡，覆盖 10 个卡位、6 张去重图片。"
+    },
+    "picom": {
+      "status": "approved",
+      "expectedTileCount": 3,
+      "condition": "2026-12-17（UTC+08:00）用户人工批准归入 Picom 的 3 个卡位、2 张去重图片（63000.png、59359.png）。按归因记录保留来源与许可信息。"
+    },
+    "jellow": {
+      "status": "approved",
+      "expectedTileCount": 1,
+      "condition": "2026-12-17（UTC+08:00）用户人工批准归入 Jellow 的 1 个卡位、1 张图片（6308.png）。按归因记录保留来源与许可信息。"
     }
   }
 }

@@ -29,6 +29,7 @@ const SOURCE_TILE_FIELDS = [
   'pictogramOriginalId',
   'pictogramProvider',
   'reviewedAt',
+  'sourceImage',
   'vocalization'
 ]
 
@@ -46,7 +47,8 @@ export const RUNTIME_TILE_FIELDS = [
   'communicationSynonyms',
   'pictogramProvider',
   'pictogramOriginalId',
-  'communicationExcludeTokens'
+  'communicationExcludeTokens',
+  'sourceImage'
 ]
 
 function assertKnownKeys(value, knownFields, path) {

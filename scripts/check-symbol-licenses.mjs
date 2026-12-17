@@ -217,10 +217,9 @@ if (writeInventory && !errors.length) {
       {
         version: 1,
         generatedFrom: 'src/generated/cboardDefaultBoards.json',
-        intent: '逐图卡定位正式发布前必须取得许可或替换的内置图符。',
-        decision:
-          'Mulberry 可在履行署名和同方式共享后使用；ARASAAC 与 CBoard 待处理项在批准前阻断正式发布。',
-        reason: '公司主体发布可能构成商业使用，不能把非商业或不明确许可当作已批准。',
+        intent: '逐图卡记录内置图符的实际来源及卡位计数。',
+        decision: review.decision || '正式发布只接受已批准的来源，审批记录见 symbol-release-review.json。',
+        reason: review.reason || '正式发布按来源核验审批状态与适用许可条件。',
         evidence: counts,
         effectiveScope: `微信小程序随包的 ${boards.length} 个默认板和 ${inventory.length} 个图卡。`,
         items: inventory

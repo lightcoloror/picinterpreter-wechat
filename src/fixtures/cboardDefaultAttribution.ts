@@ -7,6 +7,7 @@ interface CboardDefaultTileSource {
   id: string
   labelKey?: string
   image?: string
+  sourceImage?: string
   pictogramProvider?: string
   pictogramOriginalId?: string
 }
@@ -60,6 +61,12 @@ function resolveProviderFolder(labelKey: string) {
 export function resolveCboardDefaultPictogramAttribution(
   tile: CboardDefaultTileSource
 ): PictogramAttribution {
+  const sourceImage = tile.sourceImage || tile.image
+  if (sourceImage?.startsWith('/symbols/')) {
+    const sourceAttribution = getPictogramAttribution({ ...tile, image: sourceImage })
+    if (sourceAttribution) return sourceAttribution
+  }
+
   if (tile.pictogramProvider && tile.pictogramOriginalId) {
     const declaredAttribution = getPictogramAttribution(tile)
     if (declaredAttribution) return declaredAttribution

@@ -205,6 +205,7 @@ const generatedBoards = sourceBoards.map(board => ({
         tile.label ||
         tile.labelKey,
       image: '/assets/cboard-default/' + outputName,
+      sourceImage: tile.image,
       backgroundColor: tile.backgroundColor || '',
       loadBoard: tile.loadBoard || ''
     }

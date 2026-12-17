@@ -768,9 +768,6 @@ function CommunicationPageWorkspace() {
           )
         }
         speechRate={preferences.speechRate}
-        candidateAutoplayDelaySeconds={
-          preferences.candidateAutoplayDelaySeconds
-        }
         pictogramSortMode={preferences.pictogramSortMode}
         pictogramOrdering={pictogramOrdering}
         draftService={draftServiceRef.current!}

@@ -86,15 +86,14 @@ function effectContaining(context, marker) {
 }
 const rejectionEffect = context => effectContaining(context, 'rejectionSelectionRef.current');
 function fixture() {
-  const pending = [], actions = [], busy = [], notices = [], scheduled = [], drafts = [], played = [];
+  const pending = [], actions = [], busy = [], notices = [], drafts = [], played = [];
   const copyPending = [], copyBusy = [];
-  let completed = 0;
   const context = {
     session: { pipeline: { outputSignature: 'water', outputSnapshot: [{ label: '水' }], candidateSentences: ['水', '我的意思是：水', '我想表达的是：水'] } },
     conversationContext: {}, selectionSignature: 'water', selectionSignatureRef: { current: 'water' },
     getTaroTextAiAvailability: () => ({ available: true, contextKey: 'synthetic-scope' }),
     aiGenerationRef: { current: 0 }, aiPendingRef: { current: false },
-    restorationMutedRef: { current: false }, clearPendingAiRef: { current: false },
+    clearPendingAiRef: { current: false },
     persistDraft: () => true, draftService: null, setPendingAiRecovery: () => {},
     pageActiveRef: { current: true }, shareGenerationRef: { current: 0 }, sharePendingRef: { current: false },
     shareSignature: 'synthetic-context|water', shareSignatureRef: { current: 'synthetic-context|water' },
@@ -109,128 +108,56 @@ function fixture() {
     onSaveCandidateFeedbackDraft: entry => { drafts.push(entry); return { ...entry, id: 'reject-1' }; },
     onDiscardCandidateFeedbackDraft: () => true,
     setIsGeneratingAi: value => busy.push(value), setNotice: value => notices.push(value),
-    setAiCompletion: () => completed++,
     buildCommunicationAiSentenceRequest: ({ output, candidateCount }) => ({ pictogramLabels: output.map(t => t.label), candidateCount, context: {} }),
     taroCommunicationAiPort: { generateSentences: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
     dispatch: action => actions.push(action), playCandidateQueue: async queue => played.push(queue), stopSpeechPlayback: () => {},
-    isSpeakingRef: { current: false },
-    candidateAutoplayControllerRef: { current: { cancel() {}, schedule: (...args) => scheduled.push(args) } }
+    isSpeakingRef: { current: false }
   };
   context.invalidatePendingShare = extract('invalidatePendingShare', context);
   context.invalidatePendingAi = extract('invalidatePendingAi', context);
   context.handlePatientInteraction = extract('handlePatientInteraction', context);
   context.handleStopSpeech = extract('handleStopSpeech', context);
-  return { context, actions, busy, pending, notices, scheduled, drafts, played, copyPending, copyBusy, completed: () => completed,
+  return { context, actions, busy, pending, notices, drafts, played, copyPending, copyBusy,
     share: extract('handleShareExpression', context), hide: extract('handleWorkspaceHide', context),
     generate: extract('handleGenerateAiCandidates', context), select: extract('handleSelectCandidate', context),
     stop: context.handleStopSpeech, edit: extract('handleEditSelectedTile', context), invalidate: context.invalidatePendingAi,
     reject: extract('handleRejectCandidates', context), undoRejection: extract('handleUndoRejection', context) };
 }
 const success = { ok: true, value: { candidates: ['AI一', 'AI二', 'AI三'] }, message: '完成' };
-test('unknown AI result keeps reconciliation notice and does not restart candidate autoplay', async () => {
+test('unknown AI result keeps reconciliation notice and permits explicit retry', async () => {
   const f = fixture(), task = f.generate();
   f.pending[0].resolve({ ok: false, code: 'AI_REQUEST_RESULT_UNKNOWN', message: '结果未知，请核对同一请求' });
   await task;
-  assert.equal(f.completed(), 0);
-  assert.equal(f.scheduled.length, 0);
   assert.equal(f.actions.length, 0);
   assert.equal(f.context.aiPendingRef.current, false);
   assert.match(f.notices.at(-1), /同一请求/);
   const retry = f.generate(); f.pending[1].resolve(success); await retry;
-  assert.equal(f.completed(), 1);
-});
-
-// Exercise the actual mini controller wiring and JSX notice, not a copied label.
-function autoplayViewFixture(delaySeconds = 5) {
-  const f = fixture(), context = f.context, timers = [], cleared = [];
-  function loadCore(name) {
-    const mod = { exports: {} };
-    const source = fs.readFileSync(path.resolve(__dirname,
-      `../../cboard/src/common/communicationSupport/${name}.js`), 'utf8');
-    vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {
-      target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
-    } }).outputText, { module: mod, exports: mod.exports,
-      require: dependency => loadCore(dependency.replace('./', '')) });
-    return mod.exports;
-  }
-  let controllerSource, noticeSource;
-  function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'createCandidateAutoplayController')
-      controllerSource = node.getText(ast);
-    if (ts.isJsxExpression(node) && node.expression &&
-        node.expression.getText(ast).includes('秒无操作后自动播报全部候选句'))
-      noticeSource = node.expression.getText(ast);
-    ts.forEachChild(node, visit);
-  }
-  visit(ast);
-  assert.ok(controllerSource); assert.ok(noticeSource);
-  Object.assign(context, {
-    pendingAutoplayDelayMs: 0, candidateAutoplayDelaySeconds: delaySeconds,
-    candidatesRejected: false, isSpeaking: false,
-    setPendingAutoplayDelayMs: value => { context.pendingAutoplayDelayMs = value; },
-    setCandidatesRejected: value => { context.candidatesRejected = value; },
-    setTimeout: callback => { const timer = { callback }; timers.push(timer); return timer; },
-    clearTimeout: timer => cleared.push(timer),
-    createCandidateAutoplayController: loadCore('candidateAutoplay').createCandidateAutoplayController
-  });
-  const box = { module: { exports: {} }, ...context };
-  vm.runInNewContext(ts.transpileModule('module.exports = ' + controllerSource,
-    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText, box);
-  const controller = box.module.exports;
-  context.candidateAutoplayControllerRef.current = controller;
-  return { ...f, controller, timers, cleared,
-    notice: () => vm.runInNewContext(noticeSource, context),
-    reject: () => extract('handleRejectCandidates', context)(),
-    undoRejection: () => extract('handleUndoRejection', context)() };
-}
-
-test('mini notice follows actual scheduling, touch cancellation, firing and disabled autoplay', async () => {
-  const f = autoplayViewFixture();
-  assert.ok(!f.notice().includes('秒无操作后'));
-  f.controller.schedule(['水。'], 5);
-  assert.ok(f.notice().includes('5 秒无操作后'));
-  f.context.handlePatientInteraction();
-  assert.ok(f.notice().includes('当前不会自动播报'));
-  await f.timers[0].callback();
+  assert.equal(f.actions.length, 1);
   assert.equal(f.played.length, 0);
-  f.controller.schedule(['水。'], 10);
-  assert.ok(f.notice().includes('10 秒无操作后'));
-  await f.timers[1].callback();
-  assert.equal(f.played.length, 1);
-  assert.ok(!f.notice().includes('秒无操作后'));
-  f.context.isSpeaking = true;
-  assert.equal(f.notice(), '正在播报。');
-  const disabled = autoplayViewFixture(0);
-  assert.equal(disabled.controller.schedule(['水。'], 0), false);
-  assert.ok(disabled.notice().includes('自动播报已关闭'));
 });
 
-test('mini rejection and undo preserve manual playback notice even when the canceled callback arrives', async () => {
-  const f = autoplayViewFixture();
-  f.controller.schedule(['水。'], 5);
-  f.reject();
-  assert.equal(f.notice(), '已暂停自动播报。');
-  f.undoRejection();
-  assert.ok(f.notice().includes('当前不会自动播报'));
-  await f.timers[0].callback();
-  assert.equal(f.played.length, 0);
-  assert.equal(f.pending.length, 0);
-  assert.ok(!f.notice().includes('秒无操作后'));
-});
-
-test('mini pending AI cancels the visible timer and only the completed candidate effect rearms it', async () => {
-  const f = autoplayViewFixture();
-  f.controller.schedule(['水。'], 5);
-  const task = f.generate();
-  assert.ok(!f.notice().includes('秒无操作后'));
-  f.pending[0].resolve(success); await task;
-  assert.equal(f.completed(), 1);
+test('local and AI candidates neither schedule speech nor select a default, and manual selection reads aloud', async () => {
+  const f = fixture(), timers = [];
   Object.assign(f.context, {
-    rejectionSelectionRef: { current: 'water' }, previousAiSelectionRef: { current: 'water' },
+    candidateAutoplayDelaySeconds: 15,
+    setTimeout: callback => timers.push(callback),
+    rejectionSelectionRef: { current: '' }, previousAiSelectionRef: { current: 'water' },
     feedbackInputRef: { current: null }
   });
+  const settings = fs.readFileSync(path.join(path.dirname(filename), 'CommunicationSettingsPanel.tsx'), 'utf8');
+  assert.doesNotMatch(ast.text, /createCandidateAutoplayController|candidateAutoplayDelaySeconds/);
+  assert.doesNotMatch(settings, /candidateAutoplayDelaySeconds|候选句自动播报/);
   rejectionEffect(f.context)();
-  assert.ok(f.notice().includes('5 秒无操作后'));
+  assert.equal(f.actions.length, 0);
+  const request = f.generate();
+  f.pending[0].resolve(success); await request;
+  rejectionEffect(f.context)();
+  assert.equal(timers.length, 0);
+  assert.deepEqual(f.actions.map(action => action.type), ['apply-ai-candidates']);
+  assert.equal(f.played.length, 0);
+  await f.select('AI二', 1);
+  assert.equal(f.actions.at(-1).type, 'select-candidate');
+  assert.equal(f.played[0][0], 'AI二');
 });
 test('manual sentence selection wins over a late AI result', async () => {
   const f = fixture(), task = f.generate();
@@ -264,11 +191,10 @@ test('an old response cannot release or overwrite a newer request', async () => 
   assert.equal(f.actions.length, 1);
   assert.equal(f.busy.at(-1), false);
 });
-test('stop prevents a late result and autoplay rescheduling', async () => {
+test('stop prevents a late AI result', async () => {
   const f = fixture(), task = f.generate();
   f.stop(); f.pending[0].resolve(success); await task;
   assert.equal(f.actions.length, 0);
-  assert.equal(f.completed(), 0);
   assert.equal(f.busy.at(-1), false);
 });
 
@@ -283,10 +209,8 @@ test('reject all keeps pictures, ignores late AI, blocks explicit retry and undo
   assert.equal(f.pending.length, 1);
   assert.equal(f.actions.length, 0);
   assert.equal(f.played.length, 0);
-  assert.equal(f.completed(), 0);
   f.undoRejection();
   assert.equal(f.context.candidatesRejectedRef.current, false);
-  assert.equal(f.scheduled.length, 0);
   assert.equal(f.played.length, 0);
   assert.equal(f.pending.length, 1);
   await f.select('水', 0);
@@ -314,28 +238,24 @@ test('rejection guards confirmation, saving and sharing even if an obsolete hand
   assert.equal(f.actions.length, 0);
 });
 
-test('restored rejection blocks scheduling; changing person resets it and returning restores it', () => {
+test('changing person resets rejection and returning restores it', () => {
   const f = fixture();
   const context = {
     ...f.context, rejectionSelectionRef: { current: 'water' },
-    previousAiSelectionRef: { current: 'water' }, feedbackInputRef: { current: null },
-    candidateAutoplayDelaySeconds: 5
+    previousAiSelectionRef: { current: 'water' }, feedbackInputRef: { current: null }
   };
   context.candidatesRejectedRef.current = true;
   rejectionEffect(context)();
-  assert.equal(f.scheduled.length, 0);
   context.session.pipeline.outputSignature = 'synthetic-person-b|pain';
   context.selectionSignature = 'person-b';
   rejectionEffect(context)();
   assert.equal(context.candidatesRejectedRef.current, false);
-  assert.equal(f.scheduled.length, 1);
   context.session.pipeline.outputSignature = 'water';
   context.feedbackInputRef.current = { id: 'rejected-water', rejected: true };
   context.selectionSignature = 'water';
   rejectionEffect(context)();
   assert.equal(context.candidatesRejectedRef.current, true);
   assert.equal(context.candidateFeedbackDraftIdRef.current, 'rejected-water');
-  assert.equal(f.scheduled.length, 1);
 });
 test('transport exception releases busy state and permits explicit retry', async () => {
   const f = fixture(), first = f.generate();
@@ -361,7 +281,6 @@ test('delete then undo rejects a late AI result even when the picture signature 
   f.pending[0].resolve(success); await task;
   assert.deepEqual(f.actions.map(a => a.type), ['clear', 'undo-delete']);
   assert.equal(f.pending.length, 1, 'undo must not call the provider');
-  assert.equal(f.completed(), 0);
   assert.equal(f.busy.at(-1), false);
 });
 
@@ -392,15 +311,12 @@ test('copy double click makes one call, retaining the exact sentence and busy st
   assert.equal(f.actions.length, 0);
 });
 
-test('copy freezes pending AI and autoplay even without a touch event', async () => {
-  const f = autoplayViewFixture();
-  f.controller.schedule(['水'], 5);
+test('copy freezes pending AI even without a touch event', async () => {
+  const f = fixture();
   const ai = f.generate(), share = f.share();
-  await f.timers[0].callback();
   f.pending[0].resolve(success); await ai;
   assert.equal(f.actions.length, 0);
   assert.equal(f.played.length, 0);
-  assert.equal(f.completed(), 0);
   f.copyPending[0].resolve({ ok: true, message: 'copied' }); await share;
   assert.equal(f.notices.at(-1), 'copied');
 });
@@ -530,8 +446,8 @@ test('share UI keeps the CBoard action and wires page-hide cancellation', () => 
   assert.deepEqual(JSON.parse(contextSignature), ['session', 'person-one', 'same-text', 'candidate', '合成人甲']);
 });
 
-test('hiding cancels AI waiting without retaining a misleading pending notice or rearming autoplay', async () => {
-  const f = autoplayViewFixture(), task = f.generate();
+test('hiding cancels AI waiting without retaining a misleading pending notice', async () => {
+  const f = fixture(), task = f.generate();
   f.hide();
   assert.equal(f.busy.at(-1), false);
   assert.ok(f.notices.at(-1).includes('旧 AI 结果不再更新'));
@@ -544,7 +460,7 @@ test('hiding cancels AI waiting without retaining a misleading pending notice or
     feedbackInputRef: { current: null }
   });
   rejectionEffect(f.context)();
-  assert.equal(f.timers.length, 0);
+  assert.equal(f.played.length, 0);
 });
 
 test('sharing interrupts active playback so a late speech completion cannot replace the copy notice', async () => {
@@ -565,23 +481,6 @@ test('sharing interrupts active playback so a late speech completion cannot repl
   f.copyPending[0].resolve({ ok: true, message: 'copied' }); await copying;
   assert.equal(f.notices.at(-1), 'copied');
   assert.equal(f.context.isSpeakingRef.current, false);
-});
-
-test('restored unfinished expression never rearms autoplay until a deliberate edit', () => {
-  const f = fixture();
-  const context = {
-    ...f.context, rejectionSelectionRef: { current: 'water' },
-    previousAiSelectionRef: { current: 'water' }, feedbackInputRef: { current: null },
-    candidateAutoplayDelaySeconds: 15
-  };
-  context.restorationMutedRef.current = true;
-  rejectionEffect(context)();
-  assert.equal(f.scheduled.length, 0);
-  assert.equal(f.pending.length, 0);
-  assert.equal(f.played.length, 0);
-  f.edit({ type: 'add-tile', tile: { label: '几何图形' } }, '手动修改');
-  rejectionEffect(context)();
-  assert.equal(f.scheduled.length, 1);
 });
 
 test('failed verified local save blocks paid AI before transport', async () => {
@@ -836,5 +735,4 @@ test('AI recovery attaches local lifecycle metadata only after verified save and
   f.pending[0].resolve({ ok: false, code: 'AI_REQUEST_RESULT_UNKNOWN', message: '结果未知，请核对' });
   await task;
   assert.equal(events.at(-1), 'pending');
-  assert.equal(f.completed(), 0);
 });

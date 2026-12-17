@@ -417,8 +417,11 @@ export function createDialectAudioRecognitionPort(
                 queued = true
                 const value = await dependencies.outbox!.run(audioId)
                 if (!isCurrent()) return
+                const status = dependencies.outbox!.status(audioId)
                 settle(request, value
                   ? { ok: true, message: '粤语识别原文已返回，请人工确认。', value, audioId }
+                  : status === 'DONE' || status === 'GC_PENDING'
+                  ? { ok: false, message: '本轮录音已撤销。' }
                   : { ok: false, message: '录音已保存，将在可连接时重试。' })
                 return
               }

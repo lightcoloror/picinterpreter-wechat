@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha256'
 import { bytesToHex } from '@noble/hashes/utils'
+import { findProtectedDialectSpans } from '@cboard-communication-core/layeredDialectLexicon'
 
-export type SymbolCompositionKind = 'quantity' | 'negation' | 'role-direction'
+export type SymbolCompositionKind = 'quantity' | 'negation' | 'medication' | 'role-direction'
+const ROLE_DIRECTION = /给|給|递|遞|送|交给|交給|拿给|拿給|畀|俾|帮|幫|替|向|朝|从|從|左|右|对[我你他她佢]|對[我你他她佢]|[我你他她佢](?:们|們|哋)?[^。！？!?；;\s]+|\b(?:give|receive|to|from|for|left|right|you|he|she|they)\b/i
 type ReviewStatus = 'approved' | 'unchecked' | 'revoked'
 
 export interface SymbolReleaseIdentity {
@@ -65,7 +67,7 @@ export function decideSymbolRelease({
       return abstain('source-revoked')
     }
     if (asset.status !== 'approved' || !asset.sourceRef || !asset.sourceLicense || !asset.reviewVersion ||
-        typeof asset.abstainEligibility !== 'boolean') return abstain('asset-unchecked')
+        asset.abstainEligibility !== true) return abstain('asset-unchecked')
     if (!candidate.bytes.length || bytesToHex(sha256(candidate.bytes)) !== asset.sha256) {
       return abstain('byte-drift')
     }
@@ -99,8 +101,14 @@ export async function prepareFrozenSymbolDisplay<T extends {
       const bytes = await read(asset.file)
       return { assetId: asset.assetId, bytes: new Uint8Array(bytes), buffer: bytes, file: asset.file }
     }))
+    const requiredKinds = new Set<SymbolCompositionKind>()
+    for (const span of findProtectedDialectSpans(text)) {
+      span.kinds.forEach(kind => requiredKinds.add(kind))
+    }
+    if (ROLE_DIRECTION.test(text)) requiredKinds.add('role-direction')
     const result = decideSymbolRelease({
       release, releaseId: release.releaseId, candidates, text,
+      requiredKinds: [...requiredKinds],
       requireTemplate: items.length === 1 && items[0].label !== text
     })
     if (result.decision === 'abstain') return []

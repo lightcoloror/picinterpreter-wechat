@@ -55,8 +55,9 @@ export default function ReceiverDisplayPage({
 }: ReceiverDisplayPageProps) {
   const { items, frozenTextOnly } = useFrozenSymbolDisplay(proposedItems, speechText)
   const reading = buildReceiverReading(speechText, sequence, items)
-  const [segmentIndex, setSegmentIndex] = useState<number | null>(startSegmented && reading.canSegment ? 0 : null)
-  const segment = segmentIndex === null || frozenTextOnly ? null : reading.segments[segmentIndex]
+  const [segmentIndex, setSegmentIndex] = useState<number | null>(startSegmented ? 0 : null)
+  const segment = segmentIndex === null || frozenTextOnly || !reading.canSegment
+    ? null : reading.segments[segmentIndex]
   const visibleItems = segment ? segment.itemIndices.map(index => items[index]) : items
   const requiresAssistance = frozenTextOnly || buildReceiverMeaningAssessment(
     speechText,

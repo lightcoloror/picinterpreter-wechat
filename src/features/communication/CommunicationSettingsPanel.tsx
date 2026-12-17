@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Button, Picker, Text, View } from '@tarojs/components'
 import type {
-  CommunicationCandidateAutoplayDelay,
   CommunicationFontSize,
   CommunicationPreferences
 } from '@cboard-communication-core/communicationPreferences'
@@ -11,7 +10,6 @@ import type {
 import type { BoardDTO } from '@cboard-communication-core/dto'
 import { getBoardDTOTilesInDisplayOrder } from '@cboard-communication-core/dto'
 import {
-  COMMUNICATION_CANDIDATE_AUTOPLAY_DELAYS,
   toggleCommunicationBoardVisibility
 } from '@cboard-communication-core/communicationPreferences'
 import {
@@ -119,17 +117,6 @@ const FONT_OPTIONS: Array<{ value: CommunicationFontSize; label: string }> = [
   { value: 'large', label: '大' },
   { value: 'extra-large', label: '超大' }
 ]
-
-const CANDIDATE_AUTOPLAY_LABELS: Record<
-  CommunicationCandidateAutoplayDelay,
-  string
-> = {
-  0: '关闭',
-  5: '5 秒',
-  10: '10 秒',
-  15: '15 秒',
-  30: '30 秒'
-}
 
 export default function CommunicationSettingsPanel({
   boards,
@@ -585,31 +572,6 @@ export default function CommunicationSettingsPanel({
             </View>
           </View>
         )}
-      </View>
-
-      <View className='settings-row settings-row--stack'>
-        <Text className='settings-row__label'>候选句自动播报</Text>
-        <Text className='settings-row__hint'>
-          默认 15 秒无操作后依次播报全部候选句。触摸、滚动、选择单句或点击停止都会取消当前计时和播报。
-        </Text>
-        <View className='settings-options'>
-          {COMMUNICATION_CANDIDATE_AUTOPLAY_DELAYS.map(delay => (
-            <Button
-              id={`candidate-autoplay-delay-${delay}`}
-              className={
-                value.candidateAutoplayDelaySeconds === delay
-                  ? 'review-action settings-option--active'
-                  : 'review-action'
-              }
-              key={delay}
-              onClick={() =>
-                patch({ candidateAutoplayDelaySeconds: delay })
-              }
-            >
-              {CANDIDATE_AUTOPLAY_LABELS[delay]}
-            </Button>
-          ))}
-        </View>
       </View>
 
       <View className='settings-row settings-row--stack'>

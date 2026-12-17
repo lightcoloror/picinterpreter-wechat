@@ -52,6 +52,7 @@ import { getTaroTextAiAvailability, openTextAiSetup, useTaroTextAiAvailability }
 import { taroDialectAudioRecognitionPort } from '../../platform/taroDialectAudioRecognitionPort'
 import { wechatRecognitionPort } from '../../platform/taroRecognitionPort'
 import { taroWechatTurnInterruptCoordinator as audioTurns } from '../../platform/taroWechatTurnInterruptCoordinator'
+import type { WechatTurn } from '../../platform/wechatTurnInterruptCoordinator'
 import { wechatSpeechPort } from '../../platform/taroSpeechPort'
 import BoardNavigator from './BoardNavigator'
 import PatientActionButton from './PatientActionButton'
@@ -177,7 +178,7 @@ export default function ReceiverWorkspace({
   const [session, setSession] = useState(() =>
     (initialState && initialState.session) || createEmptyReceiverSession()
   )
-  const { items: previewItems, frozenTextOnly, freezeEnabled } = useFrozenSymbolDisplay(
+  const { items: previewItems, frozenTextOnly } = useFrozenSymbolDisplay(
     session.outputPreview, session.inputText
   )
   const [segmentationDraft, setSegmentationDraft] = useState(
@@ -254,14 +255,13 @@ export default function ReceiverWorkspace({
   const dialectAudioGenerationRef = useRef(0)
   const voiceConsentPendingRef = useRef(false)
   const queuedAudioTurnRef = useRef<{
-    turnId: string
-    generation: number
-    accountScope: string
+    turn: WechatTurn
     session: typeof session
   } | null>(null)
   const canClaimAudio = (entry: (typeof outboxEntries)[number]) => {
-    const turn = queuedAudioTurnRef.current
-    return turn && turn.session === session && turn.accountScope === taroDialectAudioRecognitionPort.accountScope() &&
+    const queued = queuedAudioTurnRef.current
+    const turn = queued?.turn
+    return turn && queued.session === session && turn.accountScope === taroDialectAudioRecognitionPort.accountScope() &&
       turn.accountScope === entry.accountScope && turn.turnId === entry.audioId && turn.generation === entry.generation
   }
   const claimableAudio = outboxEntries.some(canClaimAudio)
@@ -316,7 +316,9 @@ export default function ReceiverWorkspace({
     setAssistanceRequest(null)
     dialectAudioGenerationRef.current += 1
     const micActive = audioTurns.micReserved
-    audioTurns.cancel()
+    const queued = queuedAudioTurnRef.current
+    if (queued) audioTurns.releaseMic(queued.turn)
+    else audioTurns.cancel()
     if (micActive) {
       recognitionGenerationRef.current += 1
       wechatRecognitionPort.cancel()
@@ -329,13 +331,19 @@ export default function ReceiverWorkspace({
   })
   useEffect(() => {
     const unsubscribe = taroDialectAudioRecognitionPort.subscribe(() => {
-      const turn = queuedAudioTurnRef.current
+      const turn = queuedAudioTurnRef.current?.turn
       if (turn && turn.accountScope !== taroDialectAudioRecognitionPort.accountScope()) {
         queuedAudioTurnRef.current = null
         dialectAudioGenerationRef.current += 1
         audioTurns.cancel()
         taroDialectAudioRecognitionPort.cancel()
         setDialectAudioPhase('idle')
+      }
+      if (turn) {
+        const status = taroDialectAudioRecognitionPort.status(turn.turnId)
+        if (status === 'RESULT_READY' || status === 'DONE' || status === 'GC_PENDING') {
+          audioTurns.finish(turn)
+        }
       }
       setOutboxEntries(taroDialectAudioRecognitionPort.results())
       setPendingAudio(taroDialectAudioRecognitionPort.pending())
@@ -360,9 +368,14 @@ export default function ReceiverWorkspace({
         recognitionActivityTimerRef.current = null
       }
       wechatRecognitionPort.cancel()
-      audioTurns.cancel()
-      if (queuedAudioTurnRef.current) taroDialectAudioRecognitionPort.stop()
-      else taroDialectAudioRecognitionPort.cancel()
+      const queued = queuedAudioTurnRef.current
+      if (queued) {
+        audioTurns.releaseMic(queued.turn)
+        taroDialectAudioRecognitionPort.stop()
+      } else {
+        audioTurns.cancel()
+        taroDialectAudioRecognitionPort.cancel()
+      }
     },
     []
   )
@@ -388,7 +401,8 @@ export default function ReceiverWorkspace({
     recognitionGenerationRef.current += 1
     wechatRecognitionPort.cancel()
     dialectAudioGenerationRef.current += 1
-    audioTurns.cancel()
+    queuedAudioTurnRef.current = null
+    audioTurns.cancel(true)
     taroDialectAudioRecognitionPort.cancel()
     if (recognitionActivityTimerRef.current) {
       clearTimeout(recognitionActivityTimerRef.current)
@@ -638,10 +652,15 @@ export default function ReceiverWorkspace({
         micStartedRef.current = true
         if (accountScope) {
           audioTurns.markRemote(turn)
-          queuedAudioTurnRef.current = { ...turn, session }
+          queuedAudioTurnRef.current = { turn, session }
         }
         void taroDialectAudioRecognitionPort.start({ consent: true, turn }).then(result => {
-          audioTurns.finish(turn)
+          const status = taroDialectAudioRecognitionPort.status(turn.turnId)
+          if (!status || status === 'RESULT_READY' || status === 'GC_PENDING' || status === 'DONE') {
+            audioTurns.finish(turn)
+          } else {
+            audioTurns.releaseMic(turn)
+          }
           if (dialectAudioGenerationRef.current !== generation) return
           setDialectAudioPhase('idle')
           if (!audioTurns.isCurrent(turn)) return
@@ -914,6 +933,8 @@ export default function ReceiverWorkspace({
     dialectAudioGenerationRef.current += 1
     aiPendingRef.current = false
     wechatRecognitionPort.cancel()
+    queuedAudioTurnRef.current = null
+    audioTurns.cancel(true)
     taroDialectAudioRecognitionPort.cancel()
     clearRecognitionActivity()
     setIsListening(false)
@@ -1219,6 +1240,7 @@ export default function ReceiverWorkspace({
           onInput={event => {
             if (isVoiceBusy) return
             dialectGenerationRef.current += 1
+            if (queuedAudioTurnRef.current) audioTurns.cancel(true)
             queuedAudioTurnRef.current = null
             const nextValue = event.detail.value
             setSession(updateReceiverInput(session, nextValue))
@@ -1242,6 +1264,8 @@ export default function ReceiverWorkspace({
               disabled={isListening || dialectAudioPhase !== 'idle'}
               onClick={() => {
                 dialectGenerationRef.current += 1
+                if (queuedAudioTurnRef.current) audioTurns.cancel(true)
+                queuedAudioTurnRef.current = null
                 setSession(updateReceiverInput(session, example))
                 setDialectSourceText('')
                 setSegmentationDraft('')
@@ -1328,7 +1352,12 @@ export default function ReceiverWorkspace({
                     content: '确认后将删除 ' + new Date(pending.createdAt).toLocaleString() + ' 的录音。'
                   })
                   if (answer.confirm && pending.accountScope === taroDialectAudioRecognitionPort.accountScope()) {
-                    await taroDialectAudioRecognitionPort.abandon(pending.audioId)
+                    if (queuedAudioTurnRef.current?.turn.turnId === pending.audioId) {
+                      queuedAudioTurnRef.current = null
+                      audioTurns.cancel(true)
+                    } else {
+                      await taroDialectAudioRecognitionPort.abandon(pending.audioId)
+                    }
                   }
                 } catch (_) {
                   setNotice('录音暂时无法清理，请稍后重试。')
@@ -1411,7 +1440,8 @@ export default function ReceiverWorkspace({
               dialectGenerationRef.current += 1
               dialectAudioGenerationRef.current += 1
               wechatRecognitionPort.cancel()
-              audioTurns.cancel()
+              queuedAudioTurnRef.current = null
+              audioTurns.cancel(true)
               taroDialectAudioRecognitionPort.cancel()
               clearRecognitionActivity()
               if (activeDraft) {
@@ -1665,17 +1695,8 @@ export default function ReceiverWorkspace({
                   className='review-row__symbol'
                   id={`review-pictogram-${item.tile ? item.tile.id : 'missing'}`}
                 >
-                  {item.tile?.textOnly ? <Text>{item.token} · {isReceiverPunctuation(item.token) ? '原文标点' : '文字参照，仍需解释'}</Text> : freezeEnabled ? <Text>{item.token}</Text> : item.tile ? (
-                    <PictogramImage localOnly
-                      className='review-row__image'
-                      src={item.tile.tile.image}
-                      label={item.tile.displayLabel || item.token}
-                      mediaType={item.tile.tile.mediaType}
-                      video={item.tile.tile.video}
-                    />
-                  ) : (
-                    <Text className='review-row__missing'>?</Text>
-                  )}
+                  <Text>{item.token}{item.tile?.textOnly &&
+                    (isReceiverPunctuation(item.token) ? ' · 原文标点' : ' · 文字参照，仍需解释')}</Text>
                 </View>
                 <View className='review-row__copy'>
                   <Text className='review-row__token'>{item.token}</Text>
@@ -1933,7 +1954,7 @@ export default function ReceiverWorkspace({
           </View>
 
           <View className='receiver-preview'>
-            {frozenTextOnly ? (
+            {frozenTextOnly && session.inputText ? (
               <Text className='receiver-preview__empty'>{session.inputText}</Text>
             ) : previewItems.length ? (
               previewItems.map((item, index) => (

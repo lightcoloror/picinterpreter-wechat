@@ -77,4 +77,21 @@ describe('Wechat turn interrupt coordinator', () => {
     await expect(press).resolves.toBe(false)
     expect(open).not.toHaveBeenCalled()
   })
+
+  test('releases the mic after a queued retry but sends the old turn revocation on the next recording', async () => {
+    const f = harness()
+    let retrying!: WechatTurn
+    const first = f.turns.pressToRecord(turn => { retrying = turn; f.turns.markRemote(turn) })
+    f.tails[0]()
+    await first
+    f.turns.releaseMic(retrying)
+    expect(f.turns.micReserved).toBe(false)
+    const second = f.turns.pressToRecord(() => {})
+    f.tails[1]()
+    await second
+    await f.turns.flushRevocations()
+    expect(f.sendRevocation).toHaveBeenCalledExactlyOnceWith({
+      ...retrying, opId: expect.any(String)
+    })
+  })
 })

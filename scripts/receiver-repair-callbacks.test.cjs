@@ -125,18 +125,21 @@ test('cancel repair invalidates every pending input and restores original only a
     restoreReceiverWorkspaceFromRecord: () => ({ session: { inputText: source.inputText }, segmentationDraft: source.inputText }),
     onDiscardResumableRecord: () => true, setNotice() {}, setPendingAiSuggestion() {}, setIsAiResegmenting() {},
     aiGenerationRef: { current: 1 }, aiPendingRef: { current: false }, recognitionGenerationRef: { current: 1 }, dialectGenerationRef: { current: 1 }, dialectAudioGenerationRef: { current: 1 },
+    queuedAudioTurnRef: { current: { turn: { turnId: 'pending-audio' } } },
+    audioTurns: { cancel: revoke => calls.push(['revoke', revoke]) },
     wechatRecognitionPort: { cancel: () => calls.push('cancel-recognition') }, taroDialectAudioRecognitionPort: { cancel: () => calls.push('cancel-dialect') },
     wechatSpeechPort: { stop: () => calls.push('stop') }, clearRecognitionActivity() {}, setIsListening() {}, setIsDialectNormalizing() {}, setDialectAudioPhase() {},
     setSession: value => calls.push(value.inputText), setSegmentationDraft() {}, setActiveDraft() {}, setRepairEditing() {}, closePictogramPicker() {} };
   extract('cancelRepair', context)();
   assert.equal(context.dialectAudioGenerationRef.current, 2);
-  assert.deepEqual(calls, ['cancel-recognition', 'cancel-dialect', 'stop', '合成原句']);
+  assert.equal(context.queuedAudioTurnRef.current, null);
+  assert.deepEqual(calls, ['cancel-recognition', ['revoke', true], 'cancel-dialect', 'stop', '合成原句']);
 });
 
 test('resumed audio is claimable only against the unchanged draft and matching account and turn', () => {
   const session = { inputText: '合成原句' };
-  const turn = { turnId: 'session-turn-7', generation: 7, accountScope: 'user:synthetic', session };
-  const queuedAudioTurnRef = { current: turn };
+  const turn = { turnId: 'session-turn-7', generation: 7, accountScope: 'user:synthetic' };
+  const queuedAudioTurnRef = { current: { turn, session } };
   const entry = { audioId: turn.turnId, generation: turn.generation, accountScope: turn.accountScope };
   let accountScope = turn.accountScope;
   const context = { session, queuedAudioTurnRef, taroDialectAudioRecognitionPort: { accountScope: () => accountScope } };
@@ -151,4 +154,39 @@ test('resumed audio is claimable only against the unchanged draft and matching a
   assert.equal(extract('canClaimAudio', { ...context, session: { inputText: '用户手工改写' } })(entry), false);
   queuedAudioTurnRef.current = null;
   assert.ok(!canClaim(entry));
+});
+
+test('voice completion releases only the microphone during outbox retry and finishes a terminal turn', async () => {
+  const accountScope = 'user:synthetic';
+  for (const [status, expected] of [
+    ['RETRY_WAIT', 'release'], ['UPLOADING', 'release'], ['BLOCKED', 'release'],
+    ['DONE', 'finish'], [undefined, 'finish']
+  ]) {
+    const calls = [], turn = { turnId: 'recording', generation: 3, accountScope };
+    const context = {
+      preparationMode: false, dialectAudioPhase: 'idle', session: {},
+      voiceConsentPendingRef: { current: false }, recognitionGenerationRef: { current: 0 },
+      dialectGenerationRef: { current: 0 }, dialectAudioGenerationRef: { current: 0 },
+      micStartedRef: { current: false }, queuedAudioTurnRef: { current: null },
+      Taro: { getStorageSync: () => true }, VOICE_ASR_CONSENT_STORAGE_KEY: 'consent',
+      wechatRecognitionPort: { cancel() {} }, clearRecognitionActivity() {}, setIsListening() {},
+      setIsDialectNormalizing() {}, setDialectAudioPhase: phase => calls.push(phase), setNotice() {},
+      audioTurns: {
+        async pressToRecord(start) { start(turn); return true; },
+        markRemote: () => calls.push('remote'),
+        releaseMic: value => calls.push(['release', value]),
+        finish: value => calls.push(['finish', value]),
+        isCurrent: () => true
+      },
+      taroDialectAudioRecognitionPort: {
+        configured: true, accountScope: () => accountScope,
+        start: async () => ({ ok: false, message: 'synthetic' }),
+        status: id => { assert.equal(id, turn.turnId); return status; }
+      }
+    };
+    await extract('handleVoiceInput', context)();
+    assert.deepEqual(calls, [
+      'recording', 'remote', [expected, turn], 'idle'
+    ]);
+  }
 });

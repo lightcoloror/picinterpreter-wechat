@@ -57,6 +57,12 @@ describe('symbol release gate', () => {
     }
   })
 
+  it('rejects approved assets that are ineligible for automatic display', () => {
+    expect(decideSymbolRelease({
+      ...input, release: { ...release, assets: [{ ...asset, abstainEligibility: false }] }
+    })).toEqual(rejected('asset-unchecked'))
+  })
+
   it.each<SymbolCompositionKind>(['quantity', 'negation', 'role-direction'])(
     'preserves original text until the %s composition is reviewed',
     kind => {
@@ -86,6 +92,25 @@ describe('symbol release gate', () => {
     expect(await prepareFrozenSymbolDisplay(release, items, '不要杯子', read, encode)).toEqual([])
     expect(await prepareFrozenSymbolDisplay(release, items, '杯子', async () => new ArrayBuffer(0), encode))
       .toEqual([])
+  })
+
+  it.each([
+    ['不要', 'negation'], ['两杯', 'quantity'], ['吃药', 'medication'], ['给他', 'role-direction']
+  ] as const)('requires a %s single-card template with the matching kind', async (text, kind) => {
+    const items = [{ label: text, image: '/' + asset.file }]
+    const read = async () => bytes.slice().buffer
+    const encode = (buffer: ArrayBuffer) => Buffer.from(buffer).toString('base64')
+    const template: FrozenSymbolRelease['templates'][number] = {
+      releaseId: release.releaseId, templateId: 'single', reviewVersion: 'review-1',
+      status: 'approved', kinds: [], text, assetIds: [asset.assetId]
+    }
+    expect(await prepareFrozenSymbolDisplay(release, items, text, read, encode)).toEqual([])
+    expect(await prepareFrozenSymbolDisplay(
+      { ...release, templates: [template] }, items, text, read, encode
+    )).toEqual([])
+    expect(await prepareFrozenSymbolDisplay(
+      { ...release, templates: [{ ...template, kinds: [kind] }] }, items, text, read, encode
+    )).toEqual([{ label: text, image: 'data:image/png;base64,AAb/' }])
   })
 
   // This integration case launches multiple Node processes and can be slower in a parallel run.

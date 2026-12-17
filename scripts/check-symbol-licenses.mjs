@@ -89,7 +89,7 @@ function validateFrozenRelease(release, review, inventory, errors) {
   const approvedIds = new Set()
   const files = new Set()
   const revoked = new Set(release.revokedSourceRefs)
-  const allowedKinds = new Set(['quantity', 'negation', 'role-direction'])
+  const allowedKinds = new Set(['quantity', 'negation', 'medication', 'role-direction'])
   const providersByFile = new Map()
   for (const item of inventory) {
     if (!item.image?.startsWith('/assets/')) continue

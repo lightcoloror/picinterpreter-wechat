@@ -4,7 +4,7 @@ import type { CommunicationOutputItem } from '@cboard-communication-core/symbolM
 import releaseReview from '../../compliance/symbol-release-review.json'
 import { prepareFrozenSymbolDisplay, type FrozenSymbolRelease } from './symbolReleaseGate'
 
-const frozenRelease = (releaseReview as { frozenRelease?: FrozenSymbolRelease }).frozenRelease
+const packagedRelease = (releaseReview as { frozenRelease?: FrozenSymbolRelease }).frozenRelease
 
 function readPackagedSymbol(file: string) {
   return new Promise<ArrayBuffer>((resolve, reject) => {
@@ -16,24 +16,26 @@ function readPackagedSymbol(file: string) {
   })
 }
 
-export function useFrozenSymbolDisplay(proposedItems: CommunicationOutputItem[], text: string) {
+export function useFrozenSymbolDisplay(
+  proposedItems: CommunicationOutputItem[], text: string, release: FrozenSymbolRelease | undefined = packagedRelease
+) {
   const [checked, setChecked] = useState<{
+    release: FrozenSymbolRelease
     proposedItems: CommunicationOutputItem[]
     text: string
     items: CommunicationOutputItem[]
   }>()
   useEffect(() => {
-    if (!frozenRelease) return
+    if (!release) return
     let active = true
-    void prepareFrozenSymbolDisplay(frozenRelease, proposedItems, text, readPackagedSymbol,
+    void prepareFrozenSymbolDisplay(release, proposedItems, text, readPackagedSymbol,
       buffer => Taro.arrayBufferToBase64(buffer)).then(items => {
-      if (active) setChecked({ proposedItems, text, items })
+      if (active) setChecked({ release, proposedItems, text, items })
     })
     return () => { active = false }
-  }, [proposedItems, text])
+  }, [release, proposedItems, text])
 
-  const items = frozenRelease
-    ? (checked?.proposedItems === proposedItems && checked.text === text ? checked.items : [])
-    : proposedItems
-  return { items, frozenTextOnly: Boolean(frozenRelease && !items.length), freezeEnabled: Boolean(frozenRelease) }
+  const items = checked && checked.release === release &&
+    checked.proposedItems === proposedItems && checked.text === text ? checked.items : []
+  return { items, frozenTextOnly: items.length === 0 }
 }

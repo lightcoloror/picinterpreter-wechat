@@ -13,6 +13,7 @@ import {
   type DialectAudioRecorderManager
 } from './dialectAudioRecognitionPort'
 import { taroCboardSessionStore } from './taroCboardAccountPort'
+import { currentCareContext } from './taroCareContext'
 import {
   createWechatAudioOperationId,
   getWechatAudioAccountScope,
@@ -136,6 +137,7 @@ const outbox = createWechatAudioOutbox<DialectAudioRecognitionResponse>({
       return { uploadOffset: 0, legacyTransport: true }
     }
     checkResponse(response)
+    if (parseDialectResponseData(response.data)?.recognitionStatus === 'revoked') return { revoked: true }
     return { uploadOffset: responseOffset(response) }
   },
   async upload(entry, data) {
@@ -163,9 +165,13 @@ const outbox = createWechatAudioOutbox<DialectAudioRecognitionResponse>({
         url: communicationUrl + '/dialect-asr', filePath: entry.filePath, name: 'audio', timeout,
         header: { ...header, 'X-Turn-Id': entry.audioId, 'X-Turn-Generation': String(entry.generation) }
       })
-      : await Taro.request({ url: uploadUrl(entry.audioId) + '/commit', method: 'POST', header, timeout })
+      : await Taro.request({
+        url: uploadUrl(entry.audioId) + '/commit', method: 'POST',
+        header: { ...header, ...careCommitHeaders(entry.audioId) }, timeout
+      })
     checkResponse(response)
     const receipt = parseDialectResponseData(response.data)
+    if (!entry.legacyTransport && receipt?.recognitionStatus === 'revoked') return { revoked: true }
     if (!entry.legacyTransport && receipt?.recognitionStatus === 'failed') {
       throw new AudioOutboxBlockedError('Server recognition failed')
     }
@@ -179,6 +185,19 @@ const outbox = createWechatAudioOutbox<DialectAudioRecognitionResponse>({
   },
   now: Date.now
 })
+
+function careCommitHeaders(audioId: string) {
+  const header: Record<string, string> = { 'Idempotency-Key': audioId }
+  const context = currentCareContext()
+  if (context?.profileId) {
+    const fundingId = Taro.getStorageSync(`care-funding-v1:${context.accountId}:${context.profileId}`)
+    if (typeof fundingId === 'string' && fundingId) {
+      header['X-Care-Profile-Id'] = context.profileId
+      header['X-Care-Funding-Id'] = fundingId
+    }
+  }
+  return header
+}
 
 function checkResponse(response: { statusCode: number; data: unknown }) {
   if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -247,6 +266,7 @@ export const taroDialectAudioRecognitionPort = Object.assign(recording, {
   resume: wake,
   results: outbox.results,
   pending: outbox.pending,
+  status: outbox.status,
   acknowledge: outbox.acknowledge,
   abandon: outbox.abandon,
   subscribe(listener: () => void) {

@@ -10,10 +10,6 @@ import {
   type ExpressionCandidateFeedbackDraft
 } from '@cboard-communication-core/candidateFeedback'
 import {
-  createCandidateAutoplayController,
-  type CandidateAutoplayController
-} from '@cboard-communication-core/candidateAutoplay'
-import {
   applyCommunicationAiSentenceResponse,
   buildCommunicationAiSentenceRequest
 } from '@cboard-communication-core/communicationAi'
@@ -26,7 +22,6 @@ import type {
   ConversationContext
 } from '@cboard-communication-core/conversationSession'
 import type {
-  CommunicationCandidateAutoplayDelay,
   CommunicationPictogramSortMode
 } from '@cboard-communication-core/communicationPreferences'
 import {
@@ -103,7 +98,6 @@ interface ExpressionWorkspaceProps {
   initialExpressionDraft?: ExpressionDraftSnapshot | null
   draftService?: ExpressionDraftService
   speechRate: number
-  candidateAutoplayDelaySeconds: CommunicationCandidateAutoplayDelay
   pictogramSortMode: CommunicationPictogramSortMode
   pictogramOrdering: PictogramOrderingState
   onConfirm: (
@@ -133,7 +127,6 @@ export default function ExpressionWorkspace({
   initialExpressionDraft,
   draftService,
   speechRate,
-  candidateAutoplayDelaySeconds,
   pictogramSortMode,
   pictogramOrdering,
   onConfirm,
@@ -155,12 +148,10 @@ export default function ExpressionWorkspace({
   const [isSpeaking, setIsSpeaking] = useState(false)
   const savedPlaybackCounted = useRef(false)
   const savedPlaybackPending = useRef(false)
-  const [pendingAutoplayDelayMs, setPendingAutoplayDelayMs] = useState(0)
   const [playbackPhrase, setPlaybackPhrase] =
     useState<CommunicationSavedPhraseEntry | null>(null)
   const [isGeneratingAi, setIsGeneratingAi] = useState(false)
   const [isSharing, setIsSharing] = useState(false)
-  const [aiCompletion, setAiCompletion] = useState(0)
   const [candidateFeedbackEntries, setCandidateFeedbackEntries] = useState(
     () =>
       normalizeExpressionCandidates(
@@ -181,7 +172,6 @@ export default function ExpressionWorkspace({
   const feedbackInputRef = useRef(initialCandidateFeedbackDraft)
   feedbackInputRef.current = initialCandidateFeedbackDraft
   const [isExpressionConfirmed, setIsExpressionConfirmed] = useState(false)
-  const restorationMutedRef = useRef(Boolean(session.restored || initialExpressionDraft))
   // Opening a blank workspace after confirmation is not a new user edit.
   // Keep the confirmed record association until content actually changes.
   const settledEntrySignature = useRef(
@@ -203,8 +193,6 @@ export default function ExpressionWorkspace({
   const speechRateRef = useRef(speechRate)
   const isSpeakingRef = useRef(false)
   const playbackOutputRef = useRef(session.selectedTiles)
-  const candidateAutoplayControllerRef =
-    useRef<CandidateAutoplayController | null>(null)
   const aiGenerationRef = useRef(0)
   const aiPendingRef = useRef(false)
   const waterGenerationRef = useRef(0)
@@ -351,6 +339,7 @@ export default function ExpressionWorkspace({
       return
     }
 
+    if (isSpeakingRef.current) stopSpeechPlayback(false)
     const generation = ++speechGenerationRef.current
     isSpeakingRef.current = true
     setIsSpeaking(true)
@@ -383,19 +372,6 @@ export default function ExpressionWorkspace({
     return false
   }
 
-  if (!candidateAutoplayControllerRef.current) {
-    candidateAutoplayControllerRef.current =
-      createCandidateAutoplayController({
-        setTimer: (callback, delay) => setTimeout(callback, delay),
-        clearTimer: timer => clearTimeout(timer),
-        playCandidates: async candidates => {
-          if (pageActiveRef.current && !candidatesRejectedRef.current) await playCandidateQueue(candidates)
-        },
-        stopPlayback: () => stopSpeechPlayback(false),
-        onPendingChange: setPendingAutoplayDelayMs
-      })
-  }
-
   useEffect(() => {
     if (rejectionSelectionRef.current !== session.pipeline.outputSignature) {
       rejectionSelectionRef.current = session.pipeline.outputSignature
@@ -415,22 +391,7 @@ export default function ExpressionWorkspace({
       aiPendingRef.current = false
       setIsGeneratingAi(false)
     }
-    if (!pageActiveRef.current || candidatesRejectedRef.current || restorationMutedRef.current) {
-      candidateAutoplayControllerRef.current?.cancel()
-      return
-    }
-    if (aiPendingRef.current) return
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) {
-      controller.schedule(
-        session.pipeline.candidateSentences,
-        candidateAutoplayDelaySeconds
-      )
-    }
   }, [
-    aiCompletion,
-    candidateAutoplayDelaySeconds,
-    candidateSignature,
     selectionSignature,
     session.pipeline.outputSignature,
     session.pipeline.candidateSentences
@@ -442,10 +403,6 @@ export default function ExpressionWorkspace({
       pageActiveRef.current = false
       shareGenerationRef.current += 1
       sharePendingRef.current = false
-      const controller = candidateAutoplayControllerRef.current
-      if (controller) {
-        controller.cancel({ stopActivePlayback: false })
-      }
       speechGenerationRef.current += 1
       isSpeakingRef.current = false
       aiGenerationRef.current += 1
@@ -479,13 +436,7 @@ export default function ExpressionWorkspace({
   }
 
   const handlePatientInteraction = () => {
-    const controller = candidateAutoplayControllerRef.current
-    const cancelled = controller
-      ? controller.cancel({ stopActivePlayback: false })
-      : null
-    if ((cancelled && cancelled.hadActive) || isSpeakingRef.current) {
-      stopSpeechPlayback()
-    }
+    if (isSpeakingRef.current) stopSpeechPlayback()
   }
 
   const handleWorkspaceHide = () => {
@@ -514,7 +465,6 @@ export default function ExpressionWorkspace({
     if (aiContextRef.current === textAi.contextKey) return
     aiContextRef.current = textAi.contextKey
     invalidatePendingAi()
-    candidateAutoplayControllerRef.current?.cancel()
     stopSpeechPlayback()
   }, [textAi.contextKey])
 
@@ -522,7 +472,6 @@ export default function ExpressionWorkspace({
     action: ExpressionSessionAction,
     message: string
   ) => {
-    restorationMutedRef.current = false
     invalidatePendingShare()
     invalidatePendingAi()
     handlePatientInteraction()
@@ -536,7 +485,6 @@ export default function ExpressionWorkspace({
       return
     }
 
-    restorationMutedRef.current = false
     invalidatePendingShare()
     invalidatePendingAi()
     handlePatientInteraction()
@@ -555,7 +503,6 @@ export default function ExpressionWorkspace({
       setDraftSaveFailed(true); setDraftSaveStatus('图片修改尚未保存，请重试确认。'); return false
     }
     invalidatePendingShare(); invalidatePendingAi(); handlePatientInteraction(); stopSpeechPlayback()
-    restorationMutedRef.current = true
     setIsExpressionConfirmed(false)
     dispatch({ type: 'replace-session', state: { ...session, selectedTiles, pipeline } })
     return true
@@ -614,8 +561,6 @@ export default function ExpressionWorkspace({
       return
     }
 
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) controller.cancel()
     await playCandidateQueue([selectedSentence])
   }
 
@@ -623,20 +568,14 @@ export default function ExpressionWorkspace({
     if (candidatesRejectedRef.current) return
     invalidatePendingShare()
     invalidatePendingAi()
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) controller.cancel()
     await playCandidateQueue(session.pipeline.candidateSentences)
   }
 
   const handleStopSpeech = () => {
     invalidatePendingShare()
     invalidatePendingAi()
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) {
-      controller.cancel({ stopActivePlayback: false })
-    }
     stopSpeechPlayback(false)
-    setNotice('已停止朗读并取消自动播报。')
+    setNotice('已停止朗读。')
   }
 
   const handleRejectCandidates = () => {
@@ -684,15 +623,12 @@ export default function ExpressionWorkspace({
 
   const handleSelectCandidate = async (sentence: string, index: number) => {
     if (candidatesRejectedRef.current) return
-    restorationMutedRef.current = false
     if (index !== session.pipeline.selectedIndex) {
       confirmedHistoryIdRef.current = null
       setIsExpressionConfirmed(false)
     }
     invalidatePendingShare()
     invalidatePendingAi()
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) controller.cancel()
     dispatch({ type: 'select-candidate', index })
     await playCandidateQueue([sentence])
   }
@@ -793,7 +729,6 @@ export default function ExpressionWorkspace({
       setNotice('请先撤销拒绝，或调整已选图片。')
       return
     }
-    restorationMutedRef.current = false
     invalidatePendingShare()
     invalidatePendingAi()
     handlePatientInteraction()
@@ -890,7 +825,6 @@ export default function ExpressionWorkspace({
     invalidatePendingShare()
     invalidatePendingAi()
     handlePatientInteraction()
-    candidateAutoplayControllerRef.current?.cancel()
     stopSpeechPlayback(false)
     savedPlaybackPending.current = false
     savedPlaybackCounted.current = false
@@ -902,10 +836,6 @@ export default function ExpressionWorkspace({
     savedPlaybackPending.current = false
     savedPlaybackCounted.current = false
     invalidatePendingShare()
-    const controller = candidateAutoplayControllerRef.current
-    if (controller) {
-      controller.cancel({ stopActivePlayback: false })
-    }
     stopSpeechPlayback(false)
     setPlaybackPhrase(null)
     setNotice('已返回，当前表达保持不变。')
@@ -932,17 +862,14 @@ export default function ExpressionWorkspace({
       attachExpressionDraftRequest(request, draftService)
     }
 
-    restorationMutedRef.current = false
     confirmedHistoryIdRef.current = null
     setIsExpressionConfirmed(false)
     invalidatePendingShare()
     const generation = ++aiGenerationRef.current
     const requestedSignature = selectionSignature
     aiPendingRef.current = true
-    candidateAutoplayControllerRef.current?.cancel()
     setIsGeneratingAi(true)
     setNotice('正在请求 AI 候选句，本地候选仍然可用。')
-    let receivedCandidates = false
     try {
       const result = await taroCommunicationAiPort.generateSentences(request)
       if (
@@ -969,7 +896,6 @@ export default function ExpressionWorkspace({
         persistDraft()
       }
       dispatch({ type: 'apply-ai-candidates', response: result.value })
-      receivedCandidates = true
       setNotice(result.message)
     } catch (_) {
       if (generation === aiGenerationRef.current && requestedSignature === selectionSignatureRef.current)
@@ -980,10 +906,6 @@ export default function ExpressionWorkspace({
           setPendingAiRecovery(Boolean(draftService.getCurrent()?.snapshot.pendingAi))
         aiPendingRef.current = false
         setIsGeneratingAi(false)
-        // An uncertain request is still awaiting reconciliation. Do not replace
-        // that notice by restarting playback of the old local candidates.
-        if (receivedCandidates && requestedSignature === selectionSignatureRef.current)
-          setAiCompletion(value => value + 1)
       }
     }
   }
@@ -1444,17 +1366,7 @@ export default function ExpressionWorkspace({
           {candidateFeedbackNotice ||
             '可评价候选句；评价不会触发或中断朗读。'}
         </Text>
-        <Text className='storage-notice'>
-          {candidatesRejected
-            ? '已暂停自动播报。'
-            : pendingAutoplayDelayMs
-            ? `${pendingAutoplayDelayMs / 1000} 秒无操作后自动播报全部候选句；触摸或滚动可取消。`
-            : isSpeaking
-            ? '正在播报。'
-            : candidateAutoplayDelaySeconds
-            ? '当前不会自动播报，请手动选择一句或全部播报。'
-            : '候选句自动播报已关闭，可手动选择一句或全部播报。'}
-        </Text>
+        {isSpeaking && <Text className='storage-notice'>正在播报。</Text>}
         {!!session.selectedTiles.length && (
           <View className='primary-actions'>
             <PatientActionButton

@@ -119,11 +119,40 @@ describe('Wechat audio outbox', () => {
     f.outbox.revoke(f.id)
     f.advance()
     await f.outbox.resume()
-    expect(f.entry()).toMatchObject({ status: 'BLOCKED', revoked: true })
+    expect(f.entry()).toMatchObject({ status: 'DONE', revoked: true })
     f.useOtherAccount()
     await f.outbox.abandon(f.id)
-    expect(f.unlink).not.toHaveBeenCalled()
+    expect(f.unlink).toHaveBeenCalledOnce()
     expect(f.upload).toHaveBeenCalledOnce()
+  })
+
+  test('hides revoked work immediately and waits for an in-flight save before deleting the file', async () => {
+    const f = harness()
+    let completeSave!: () => void
+    f.dependencies.saveFile.mockImplementationOnce((_source, path) => new Promise(resolve => {
+      completeSave = () => { f.files.add(path); resolve() }
+    }))
+    const active = f.outbox.run(f.id)
+    await vi.waitFor(() => expect(completeSave).toBeTypeOf('function'))
+    f.outbox.revoke(f.id)
+    expect(f.entry()).toMatchObject({ status: 'GC_PENDING', revoked: true })
+    expect(f.outbox.pending()).toEqual([])
+    completeSave()
+    await expect(active).rejects.toThrow('turn or account changed')
+    await vi.waitFor(() => expect(f.entry().status).toBe('DONE'))
+    expect(f.files.size).toBe(0)
+    expect(f.upload).not.toHaveBeenCalled()
+  })
+
+  test('cleans up legacy persisted BLOCKED revocations on wake', async () => {
+    const f = harness()
+    f.files.add(f.entry().filePath)
+    f.dependencies.save([{ ...f.entry(), status: 'BLOCKED', revoked: true }])
+    expect(f.outbox.pending()).toEqual([])
+    await f.outbox.resume()
+    expect(f.entry()).toMatchObject({ status: 'DONE', revoked: true })
+    expect(f.files.size).toBe(0)
+    expect(f.upload).not.toHaveBeenCalled()
   })
 
   test('rejects an impossible offset without deleting the audio', async () => {

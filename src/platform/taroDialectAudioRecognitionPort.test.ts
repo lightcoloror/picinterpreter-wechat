@@ -71,6 +71,9 @@ vi.mock('./taroSpeechPort', () => ({
 
 test('WeChat runtime uses the API init, PUT and commit contract, then recognizes after onShow', async () => {
   vi.useFakeTimers()
+  vi.stubEnv('TARO_APP_CARE_COLLABORATION', 'true')
+  h.storage.set('care-selection-v1:account', { id: 'profile-42', familyId: 'family-42' })
+  h.storage.set('care-funding-v1:account:profile-42', 'funding-42')
   try {
     const { taroDialectAudioRecognitionPort: port } = await import('./taroDialectAudioRecognitionPort')
     const { taroWechatTurnInterruptCoordinator: turns } = await import('./taroWechatTurnInterruptCoordinator')
@@ -128,13 +131,22 @@ test('WeChat runtime uses the API init, PUT and commit contract, then recognizes
       url: 'https://api.example.test/gpt/communication/turns/' + interruptedTurnId + '/interrupt',
       method: 'POST', data: { opId, generation }
     }))
-    expect(h.request).toHaveBeenNthCalledWith(8, expect.objectContaining({ url: root + '/commit', method: 'POST' }))
+    for (const call of [4, 8]) {
+      expect(h.request).toHaveBeenNthCalledWith(call, expect.objectContaining({
+        url: root + '/commit', method: 'POST',
+        header: {
+          Authorization: 'Bearer token', 'X-Care-Profile-Id': 'profile-42',
+          'X-Care-Funding-Id': 'funding-42', 'Idempotency-Key': 'turn-42'
+        }
+      }))
+    }
     expect(port.results()).toMatchObject([{
       status: 'DONE', audioReceipt: 'audio_receipt_42', result: { text: recognitionResult.text }
     }])
     expect(h.uploadFile).not.toHaveBeenCalled()
     expect(h.unlink).toHaveBeenCalledOnce()
   } finally {
+    vi.unstubAllEnvs()
     vi.useRealTimers()
   }
 })
@@ -176,5 +188,31 @@ test('a guest uses PCM/WAV directly and cancellation aborts the request without 
     await vi.waitFor(() => expect(h.files.has(source)).toBe(false))
   } finally {
     h.account.id = 'account'
+  }
+})
+
+test('a revoked commit receipt removes the uploaded recording and never retries recognition', async () => {
+  vi.useFakeTimers()
+  try {
+    const { taroDialectAudioRecognitionPort: port } = await import('./taroDialectAudioRecognitionPort')
+    const source = 'wxfile://tmp/revoked.mp3'
+    const durable = 'wxfile://usr/cboard-asr-turn-revoked.mp3'
+    h.files.set(source, new Uint8Array([5, 27, 2, 79]).buffer)
+    h.request.mockReset()
+      .mockResolvedValueOnce({ statusCode: 200, data: { uploadOffset: 0 } })
+      .mockResolvedValueOnce({ statusCode: 200, data: { uploadOffset: 4 } })
+      .mockResolvedValueOnce({ statusCode: 200, data: { recognitionStatus: 'revoked' } })
+    const result = port.start({ consent: true, turn: { turnId: 'turn-revoked', generation: 7 } })
+    h.stopEvent(source, 4)
+    await expect(result).resolves.toEqual({ ok: false, message: '本轮录音已撤销。' })
+    expect(port.status('turn-revoked')).toBe('DONE')
+    expect(port.pending()).toEqual([])
+    expect(port.results().map(entry => entry.audioId)).not.toContain('turn-revoked')
+    expect(h.files.has(durable)).toBe(false)
+    expect(h.unlink).toHaveBeenCalledWith(expect.objectContaining({ filePath: durable }))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(h.request).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
   }
 })

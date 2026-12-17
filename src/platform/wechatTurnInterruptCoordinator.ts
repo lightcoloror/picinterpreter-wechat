@@ -86,6 +86,9 @@ export function createWechatTurnInterruptCoordinator(deps: TurnInterruptDependen
     markRemote(turn: WechatTurn) {
       if (isCurrent(turn)) remoteTurn = true
     },
+    releaseMic(turn: WechatTurn) {
+      if (isCurrent(turn)) micReserved = false
+    },
     finish(turn: WechatTurn) {
       if (isCurrent(turn)) {
         micReserved = false

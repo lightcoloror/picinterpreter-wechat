@@ -40,12 +40,12 @@ interface AudioOutboxDependencies<Result> {
   initialize?(entry: AudioOutboxEntry<Result>): Promise<{
     uploadOffset: number
     legacyTransport?: boolean
-  }>
+  } | { revoked: true }>
   upload(entry: AudioOutboxEntry<Result>, data: ArrayBuffer): Promise<{
     statusCode: number
     uploadOffset: number
   }>
-  recognize(entry: AudioOutboxEntry<Result>): Promise<{ result: Result; audioReceipt?: string }>
+  recognize(entry: AudioOutboxEntry<Result>): Promise<{ result: Result; audioReceipt?: string } | { revoked: true }>
   now(): number
   chunkBytes?: number
 }
@@ -75,8 +75,18 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
     return find(entry.audioId)?.result
   }
 
+  const markRevoked = (entry: AudioOutboxEntry<Result>) => store({
+    ...entry, revoked: true, result: undefined, audioReceipt: undefined,
+    retryAt: undefined, retryPhase: undefined, tempFilePath: undefined,
+    status: entry.status === 'DONE' ? 'DONE' : 'GC_PENDING'
+  })
+
   async function process(initial: AudioOutboxEntry<Result>) {
     let entry = initial
+    // Older versions left revoked entries blocked and still on disk.
+    if (entry.revoked && entry.status !== 'DONE' && entry.status !== 'GC_PENDING') {
+      entry = markRevoked(entry)
+    }
     if (entry.status === 'DONE' || entry.status === 'BLOCKED') return entry.result
     if (entry.status === 'RESULT_READY') entry = store({ ...entry, status: 'GC_PENDING' })
     if (entry.status === 'GC_PENDING') return collect(entry)
@@ -109,6 +119,10 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
 
       if (deps.initialize && !entry.legacyTransport) {
         const initialized = await deps.initialize(entry)
+        if ('revoked' in initialized) {
+          const latest = find(entry.audioId)
+          return latest && !latest.abandoned && !latest.revoked ? collect(markRevoked(latest)) : undefined
+        }
         if (!Number.isSafeInteger(initialized.uploadOffset) ||
           initialized.uploadOffset < 0 || initialized.uploadOffset > entry.totalBytes) {
           throw new Error('Invalid initial upload offset')
@@ -146,6 +160,10 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
 
       checkpoint({ status: 'RECOGNIZING' })
       const receipt = await deps.recognize(entry)
+      if ('revoked' in receipt) {
+        const latest = find(entry.audioId)
+        return latest && !latest.abandoned && !latest.revoked ? collect(markRevoked(latest)) : undefined
+      }
       checkpoint({ ...receipt, status: 'RESULT_READY', failures: undefined,
         retryAt: undefined, retryPhase: undefined })
     } catch (error) {
@@ -184,6 +202,7 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
       return audioId
     },
     run,
+    status: (id: string) => find(id)?.status,
     async resume() {
       const entries = deps.load().filter(entry => entry.accountScope === deps.getAccountScope())
       for (const entry of entries) {
@@ -193,11 +212,12 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
     revoke(id: string) {
       const entry = find(id)
       if (!entry || entry.revoked) return
-      if (entry.result) {
-        store({ ...entry, revoked: true, result: undefined })
-      } else if (entry.status !== 'DONE' && entry.status !== 'GC_PENDING' && entry.status !== 'RESULT_READY') {
-        store({ ...entry, revoked: true, status: 'BLOCKED' })
-      }
+      const revoked = markRevoked(entry)
+      if (revoked.status === 'DONE') return
+      // A staging task may still be moving the recorder file to the durable path.
+      const active = running.get(id)
+      if (active) void active.catch(() => undefined).then(() => run(id)).catch(() => undefined)
+      else void run(id).catch(() => undefined)
     },
     async abandon(id: string) {
       const entry = find(id)
@@ -208,7 +228,7 @@ export function createWechatAudioOutbox<Result>(deps: AudioOutboxDependencies<Re
       await run(id)
     },
     pending() {
-      return deps.load().filter(entry => entry.accountScope === deps.getAccountScope() && !entry.result &&
+      return deps.load().filter(entry => entry.accountScope === deps.getAccountScope() && !entry.result && !entry.revoked &&
         entry.status !== 'DONE' && entry.status !== 'GC_PENDING')
         .sort((first, second) => first.createdAt - second.createdAt)
     },

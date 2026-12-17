@@ -70,6 +70,13 @@ test('rapid repeated clicks before React rerender create one share attempt', asy
   f.pending.forEach(item => item.resolve(completed)); await Promise.all([one, two]);
   assert.equal(count, 1);
 });
+test('the text-only fallback cannot call the image exporter, even through an old share button callback', async () => {
+  const f = fixture();
+  f.context.items = [];
+  await extract('handleShare', f.context)();
+  assert.equal(f.pending.length, 0);
+  assert.equal(f.busy.length, 0);
+});
 test('return invalidates pending export before the page unmounts, with no late state update', async () => {
   const f = fixture(), task = f.share();
   f.close();

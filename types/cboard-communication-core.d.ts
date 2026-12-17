@@ -1537,3 +1537,10 @@ declare module '@cboard-communication-core/personalPeople' {
   export function filterPublicPictureTokens(tokens: string[], catalog: CommunicationCatalogItem[]): string[]
   export function getPersonalPeople(catalog: CommunicationCatalogItem[]): CommunicationCatalogItem[]
 }
+declare module '@cboard-communication-core/layeredDialectLexicon' {
+  export function findProtectedDialectSpans(text: string): {
+    start: number
+    end: number
+    kinds: ('negation' | 'medication' | 'quantity')[]
+  }[]
+}

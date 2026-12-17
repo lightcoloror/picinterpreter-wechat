@@ -2,6 +2,8 @@ import { describe, expect, test, vi } from 'vitest'
 
 import {
   createDialectAudioRecognitionPort,
+  ensureWav16kMonoBuffer,
+  parseSenseVoiceDetectedLang,
   type DialectAudioRecorderError,
   type DialectAudioRecorderStopEvent
 } from './dialectAudioRecognitionPort'
@@ -266,5 +268,209 @@ describe('dialect audio recognition port', () => {
       message: '粤语录音失败，请检查麦克风权限后重试。'
     })
     expect(harness.uploadFile).not.toHaveBeenCalled()
+  })
+
+  test('sensevoice mode records 16kHz PCM, wraps RIFF WAV header, and posts to /sensevoice?lang=auto without login (Cantonese)', async () => {
+    let onStop: ((event: DialectAudioRecorderStopEvent) => void) | undefined
+    const manager = {
+      onStart: vi.fn(),
+      onStop: vi.fn(cb => {
+        onStop = cb
+      }),
+      onError: vi.fn(),
+      offStart: vi.fn(),
+      offStop: vi.fn(),
+      offError: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn()
+    }
+    const pcm = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer
+    const readFileArrayBuffer = vi.fn(async () => pcm)
+    const requestBinary = vi.fn(async () => ({
+      statusCode: 200,
+      data: {
+        text: '我唔舒服，想飲水',
+        raw: '<|yue|><|NEUTRAL|><|Speech|>我唔舒服，想飲水',
+        duration: 1.4,
+        cost_ms: 420
+      }
+    }))
+    const unlinkFile = vi.fn(async () => {})
+    const port = createDialectAudioRecognitionPort({
+      provider: 'sensevoice',
+      apiBaseUrl: 'https://app.tuyujia.com.cn/api/',
+      getAuthToken: () => '',
+      getRecorderManager: () => manager,
+      getFileSize: async () => 8,
+      uploadFile: vi.fn(),
+      readFileArrayBuffer,
+      requestBinary,
+      unlinkFile,
+      setTimer: setTimeout,
+      clearTimer: clearTimeout,
+      cancelCleanupDelayMs: 10
+    })
+
+    expect(port.provider).toBe('sensevoice')
+    const task = port.start({ consent: true })
+    expect(manager.start).toHaveBeenCalledWith({
+      duration: 14_000,
+      sampleRate: 16000,
+      numberOfChannels: 1,
+      encodeBitRate: 48000,
+      format: 'PCM'
+    })
+    onStop?.({ tempFilePath: 'wxfile://yue.pcm', duration: 1400, fileSize: 8 })
+
+    await expect(task).resolves.toEqual({
+      ok: true,
+      message: '语音识别原文已返回，请人工确认。',
+      detectedLang: 'yue',
+      value: {
+        text: '我唔舒服，想飲水',
+        dialect: 'cantonese',
+        engine: 'sensevoice-small',
+        provider: 'sensevoice',
+        audioDurationMs: 1400,
+        audioStored: false,
+        providerProcessing: true
+      }
+    })
+    expect(requestBinary).toHaveBeenCalledTimes(1)
+    const sent = requestBinary.mock.calls[0][0]
+    expect(sent.url).toBe('https://app.tuyujia.com.cn/api/sensevoice?lang=auto')
+    expect(sent.header).toEqual({ 'Content-Type': 'audio/wav' })
+    expect(sent.data.byteLength).toBe(44 + 8)
+    const headerAscii = String.fromCharCode(...new Uint8Array(sent.data, 0, 12))
+    expect(headerAscii.startsWith('RIFF')).toBe(true)
+    expect(headerAscii.slice(8, 12)).toBe('WAVE')
+    expect(unlinkFile).toHaveBeenCalledWith('wxfile://yue.pcm')
+  })
+
+  test('sensevoice mode parses <|zh|> Mandarin and unknown tags into detectedLang while preserving shared response schema', async () => {
+    let onStop: ((event: DialectAudioRecorderStopEvent) => void) | undefined
+    const manager = {
+      onStart: vi.fn(),
+      onStop: vi.fn(cb => {
+        onStop = cb
+      }),
+      onError: vi.fn(),
+      offStart: vi.fn(),
+      offStop: vi.fn(),
+      offError: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn()
+    }
+    const requestBinary = vi.fn(async () => ({
+      statusCode: 200,
+      data: {
+        text: '我想喝水',
+        raw: '<|zh|><|NEUTRAL|><|Speech|>我想喝水',
+        duration: 1.1,
+        cost_ms: 210
+      }
+    }))
+    const unlinkFile = vi.fn(async () => {})
+    const port = createDialectAudioRecognitionPort({
+      provider: 'sensevoice',
+      apiBaseUrl: 'https://app.tuyujia.com.cn/api',
+      getAuthToken: () => '',
+      getRecorderManager: () => manager,
+      getFileSize: async () => 16,
+      uploadFile: vi.fn(),
+      readFileArrayBuffer: async () => new Uint8Array(16).buffer,
+      requestBinary,
+      unlinkFile,
+      setTimer: setTimeout,
+      clearTimer: clearTimeout,
+      cancelCleanupDelayMs: 10
+    })
+
+    const zhTask = port.start({ consent: true })
+    onStop?.({ tempFilePath: 'wxfile://zh.pcm', duration: 1100, fileSize: 16 })
+
+    await expect(zhTask).resolves.toEqual({
+      ok: true,
+      message: '语音识别原文已返回，请人工确认。',
+      detectedLang: 'zh',
+      value: {
+        text: '我想喝水',
+        dialect: 'cantonese',
+        engine: 'sensevoice-small',
+        provider: 'sensevoice',
+        audioDurationMs: 1100,
+        audioStored: false,
+        providerProcessing: true
+      }
+    })
+    expect(requestBinary.mock.calls[0][0].url).toBe(
+      'https://app.tuyujia.com.cn/api/sensevoice?lang=auto'
+    )
+    expect(unlinkFile).toHaveBeenCalledWith('wxfile://zh.pcm')
+
+    expect(parseSenseVoiceDetectedLang('<|yue|>想飲水')).toBe('yue')
+    expect(parseSenseVoiceDetectedLang('<|zh|>我想喝水')).toBe('zh')
+    expect(parseSenseVoiceDetectedLang('<|en|>hello')).toBe('auto')
+    expect(parseSenseVoiceDetectedLang(undefined)).toBe('auto')
+  })
+
+  test('ensureWav16kMonoBuffer preserves existing RIFF WAV buffers untouched', () => {
+    const wrapped = ensureWav16kMonoBuffer(new Uint8Array([9, 8, 7, 6]).buffer)
+    expect(wrapped.byteLength).toBe(48)
+    const second = ensureWav16kMonoBuffer(wrapped)
+    expect(second).toBe(wrapped)
+    expect(second.byteLength).toBe(48)
+  })
+
+  test('sensevoice mode rejects audio longer than 15s and maps empty transcript to retry prompt', async () => {
+    let onStop: ((event: DialectAudioRecorderStopEvent) => void) | undefined
+    const manager = {
+      onStart: vi.fn(),
+      onStop: vi.fn(cb => {
+        onStop = cb
+      }),
+      onError: vi.fn(),
+      offStart: vi.fn(),
+      offStop: vi.fn(),
+      offError: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn()
+    }
+    const requestBinary = vi.fn(async () => ({
+      statusCode: 200,
+      data: { text: '   ', duration: 0.6 }
+    }))
+    const unlinkFile = vi.fn(async () => {})
+    const port = createDialectAudioRecognitionPort({
+      provider: 'sensevoice',
+      apiBaseUrl: 'https://app.tuyujia.com.cn/api',
+      getAuthToken: () => '',
+      getRecorderManager: () => manager,
+      getFileSize: async () => 64,
+      uploadFile: vi.fn(),
+      readFileArrayBuffer: async () => new Uint8Array(64).buffer,
+      requestBinary,
+      unlinkFile,
+      setTimer: setTimeout,
+      clearTimer: clearTimeout,
+      cancelCleanupDelayMs: 10
+    })
+
+    const longTask = port.start({ consent: true })
+    onStop?.({ tempFilePath: 'wxfile://too-long.pcm', duration: 15_500, fileSize: 64 })
+    await expect(longTask).resolves.toEqual({
+      ok: false,
+      message: '单段录音请控制在 15 秒以内，请重新录制。'
+    })
+    expect(requestBinary).not.toHaveBeenCalled()
+    expect(unlinkFile).toHaveBeenCalledWith('wxfile://too-long.pcm')
+
+    const emptyTask = port.start({ consent: true })
+    onStop?.({ tempFilePath: 'wxfile://quiet.pcm', duration: 600, fileSize: 64 })
+    await expect(emptyTask).resolves.toEqual({
+      ok: false,
+      message: '没有识别到语音，请靠近麦克风重试。'
+    })
+    expect(unlinkFile).toHaveBeenCalledWith('wxfile://quiet.pcm')
   })
 })

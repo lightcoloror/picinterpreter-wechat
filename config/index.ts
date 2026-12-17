@@ -9,6 +9,7 @@ import devConfig from './dev'
 import prodConfig from './prod'
 import { createRuntimeCapabilities } from '../src/config/runtimeCapabilityPolicy'
 
+const webpack = require('webpack')
 const { BundleAnalyzerPlugin } = require('webpack-bundle-analyzer')
 const shouldAnalyzeWeappBundle = process.env.WEAPP_BUNDLE_ANALYZE === '1'
 let buildRevision = 'unknown'
@@ -58,7 +59,10 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
   const releaseFlags = {
     schema: 1, marker: 'cboard-release-feature-manifest-v1', sourceRevision: buildRevision,
     ...capabilities,
+    dialectAsrProvider: envValue('TARO_APP_DIALECT_ASR_PROVIDER') || (capabilities.dialectAsr ? 'sensevoice' : ''),
     careCollaboration: boolEnv('TARO_APP_CARE_COLLABORATION') === 'true',
+    onlineClarification: boolEnv('TARO_APP_CARE_ONLINE_CLARIFICATION') === 'true',
+    visualLookup: boolEnv('TARO_APP_CARE_VISUAL_LOOKUP') === 'true',
     accountClosure: boolEnv('TARO_APP_CARE_ACCOUNT_CLOSURE') === 'true',
     publicTrial: boolEnv('TARO_APP_CARE_PUBLIC_TRIAL') === 'true'
   }
@@ -86,6 +90,9 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
       'process.env.TARO_APP_SUPPORT_URL': JSON.stringify(envValue('TARO_APP_SUPPORT_URL')),
       'process.env.TARO_APP_SUPPORT_EMAIL': JSON.stringify(envValue('TARO_APP_SUPPORT_EMAIL')),
       'process.env.TARO_APP_CARE_COLLABORATION': JSON.stringify(boolEnv('TARO_APP_CARE_COLLABORATION')),
+      'process.env.TARO_APP_CARE_ONLINE_CLARIFICATION': JSON.stringify(boolEnv('TARO_APP_CARE_ONLINE_CLARIFICATION')),
+      'process.env.TARO_APP_CARE_VISUAL_LOOKUP': JSON.stringify(boolEnv('TARO_APP_CARE_VISUAL_LOOKUP')),
+      'process.env.TARO_APP_DIALECT_ASR_PROVIDER': JSON.stringify(envValue('TARO_APP_DIALECT_ASR_PROVIDER')),
       'process.env.TARO_APP_CARE_ACCOUNT_CLOSURE': JSON.stringify(boolEnv('TARO_APP_CARE_ACCOUNT_CLOSURE')),
       'process.env.TARO_APP_CARE_PUBLIC_TRIAL': JSON.stringify(boolEnv('TARO_APP_CARE_PUBLIC_TRIAL')),
       'process.env.TARO_APP_API_BASE_URL': JSON.stringify(envValue('TARO_APP_API_BASE_URL')),
@@ -155,10 +162,23 @@ export default defineConfig<'webpack5'>(async (merge, { command: _command, mode:
       webpackChain(chain) {
         chain.plugin('release-feature-manifest').use(ReleaseFeatureManifestPlugin, [releaseFlags])
         chain.resolve.plugin('tsconfig-paths').use(TsconfigPathsPlugin)
+        // Keep the mini-program main package under WeChat's 2 MiB hard limit:
+        // replace the 4.7 MiB Web-only Segmentit/Jieba dictionaries at resolve time
+        // so linguisticSupport.js falls back explicitly to LINGUISTIC_SUPPORT_UNAVAILABLE.
+        chain.plugin('weapp-exclude-web-segmentit').use(webpack.NormalModuleReplacementPlugin, [
+          /^\.\/vendor\/segmentit(?:\.js)?$/,
+          path.resolve(__dirname, '../src/platform/weappSegmentitStub.ts')
+        ])
+        chain.plugin('weapp-exclude-web-jieba').use(webpack.NormalModuleReplacementPlugin, [
+          /^\.\/jiebaLexicalEvidence(?:\.js)?$/,
+          path.resolve(__dirname, '../src/platform/weappJiebaStub.ts')
+        ])
         chain.module.rule('care-shared-panel')
-          // This shared semantic module also contains syntax older WeChat cannot parse.
-          .test(/(?:[Cc]are[^/\\]*|pictogramSemantics)\.js$/)
+          // Transpile optional chaining and nullish coalescing across shared core modules
+          // so older WeChat runtimes parse the bundle cleanly.
+          .test(/\.js$/)
           .include.add(path.resolve(__dirname, '../../cboard/src/common/communicationSupport')).end()
+          .exclude.add(/[\\/]vendor[\\/]/).end()
           .use('babel-loader').loader(require.resolve('babel-loader'))
           .options({ babelrc: false, configFile: false,
             plugins: [require.resolve('@babel/plugin-transform-optional-chaining'), require.resolve('@babel/plugin-transform-nullish-coalescing-operator')],

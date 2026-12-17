@@ -472,7 +472,11 @@ export default function HistoryManager({
                         className='history-receiver-review__item'
                         key={reviewItem.id}
                       >
-                        {reviewItem.tile ? (
+                        {reviewItem.tile?.textOnly ? (
+                          <Text className='history-receiver-review__text-only'>
+                            {reviewItem.token} · 文字参照，仍需解释
+                          </Text>
+                        ) : reviewItem.tile ? (
                           <PictogramImage
                             className='history-receiver-review__image'
                             src={reviewItem.tile.tile.image}

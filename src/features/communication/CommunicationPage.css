@@ -1310,6 +1310,27 @@ page {
   text-align: center;
 }
 
+.voice-capability-hint {
+  display: block;
+  margin-top: 12px;
+  color: #4f6b63;
+  font-size: 19px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.dialect-detected-notice {
+  display: block;
+  margin-top: 14px;
+  padding: 12px 16px;
+  border: 2px solid rgba(133, 107, 34, 0.24);
+  border-radius: 14px;
+  background: #fff8d9;
+  color: #6d5515;
+  font-size: 19px;
+  line-height: 1.5;
+}
+
 .listening-feedback {
   display: flex;
   margin-top: 16px;

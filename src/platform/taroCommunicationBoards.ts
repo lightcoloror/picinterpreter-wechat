@@ -8,7 +8,7 @@ import { taroPictureLibraryStore } from './taroPictureLibraryStore'
 // patient's own library. Bundled symbols remain available after adding personal cards.
 export function loadCommunicationBoards() {
   const context = currentCareContext()
-  if (context && Taro.getStorageSync(careScopedKey('care-locked'))) return []
+  if (context && Taro.getStorageSync(careScopedKey('care-locked'))) return DEFAULT_BOARD_FIXTURES
   const patientBoards = taroPictureLibraryStore.load()
   if (!context) return patientBoards.length ? patientBoards : DEFAULT_BOARD_FIXTURES
   if (!patientBoards.length) return DEFAULT_BOARD_FIXTURES

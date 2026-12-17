@@ -11,6 +11,7 @@ const boardsPath = path.join(
   projectRoot,
   'src/generated/cboardDefaultBoards.json'
 )
+const manifestPath = path.join(projectRoot, 'src/generated/cboardDefaultBoards.manifest.json')
 const reviewPath = path.join(
   projectRoot,
   'compliance/symbol-release-review.json'
@@ -21,7 +22,8 @@ const inventoryPath = path.join(
 )
 
 const sourceBoardsPath = path.resolve(projectRoot, '../cboard/src/api/boards.json')
-const sourceBoards = JSON.parse(readFileSync(sourceBoardsPath, 'utf8')).advanced
+const sourceBytes = readFileSync(sourceBoardsPath)
+const sourceBoards = JSON.parse(sourceBytes.toString('utf8')).advanced
 const sourceImages = new Map(Object.values(sourceBoards).flatMap(board =>
   Object.values(board.tiles).map(tile => [`${board.id}:${tile.id}`, tile.image])
 ))
@@ -64,6 +66,20 @@ const review = JSON.parse(readFileSync(reviewPath, 'utf8'))
 const inventory = buildInventory(boards)
 const counts = countByProvider(inventory)
 const errors = []
+const formalRelease = process.argv.includes('--formal-release')
+const writeInventory = process.argv.includes('--write-inventory')
+
+if (formalRelease || writeInventory) {
+  const sourceHash = createHash('sha256').update(sourceBytes).digest('hex')
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    if (manifest.boardsSha256 !== sourceHash) {
+      errors.push('Packaged boards were generated from a different CBoard source snapshot.')
+    }
+  } catch {
+    errors.push('Packaged boards need a readable source manifest for formal review or inventory updates.')
+  }
+}
 
 for (const provider of Object.keys(counts)) {
   if (!Object.prototype.hasOwnProperty.call(review.providers, provider)) {
@@ -79,7 +95,6 @@ for (const [provider, decision] of Object.entries(review.providers)) {
   }
 }
 
-const formalRelease = process.argv.includes('--formal-release')
 const emergencyRoot = path.join(projectRoot, 'src/assets/emergency')
 const emergency = JSON.parse(readFileSync(path.join(emergencyRoot, 'manifest.json'), 'utf8'))
 for (const asset of emergency.assets) {
@@ -109,7 +124,7 @@ if (formalRelease) {
   }
 }
 
-if (process.argv.includes('--write-inventory')) {
+if (writeInventory && !errors.length) {
   writeFileSync(
     inventoryPath,
     JSON.stringify(

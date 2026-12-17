@@ -39,7 +39,7 @@ import {
   normalizeMissingTokenSuggestions
 } from '@cboard-communication-core/missingTokens'
 
-import { runtimeCapabilities } from '../../../../config/runtimeCapabilities'
+import { apiBaseUrlFor, runtimeCapabilities } from '../../../../config/runtimeCapabilities'
 import CorrectionMemoryManager from '../../../../features/communication/CorrectionMemoryManager'
 import ReceiverDisplayPage from '../../../../features/communication/ReceiverDisplayPage'
 import NetworkStatusNotice from '../../../../features/communication/NetworkStatusNotice'
@@ -70,6 +70,12 @@ import { taroCommunicationNavigationIntent } from '../../../../platform/taroComm
 import { taroImageTextRecognitionIntent } from '../../../../platform/taroImageTextRecognitionIntent'
 import { taroCommunicationPreferencesStore } from '../../../../platform/taroCommunicationPreferencesStore'
 import { createTaroCommunicationRepository } from '../../../../platform/taroCommunicationRepository'
+import { taroCommunicationAiPort } from '../../../../platform/taroCommunicationAiPort'
+import { getTaroTextAiAvailability } from '../../../../platform/taroTextAiAvailability'
+import {
+  receiverVisualIntent,
+  reviewPublicPictogramsForWeapp
+} from '../../../../platform/pictogramVisualReview'
 import { taroPictogramSearchPort } from '../../../../platform/taroPictogramSearchPort'
 import type { RuntimePictogram } from '../../../../platform/pictogramSearchPort'
 import { loadCommunicationBoards } from '../../../../platform/taroCommunicationBoards'
@@ -167,8 +173,6 @@ function ReceiverPageWorkspace() {
   const [missingTokenItems, setMissingTokenItems] = useState(
     initialMissingTokensRef.current
   )
-  const attemptedAutomaticMissingTokenIdsRef =
-    useRef(new Set<string>())
   // Reuse the Web scope/version guard; per-record tickets also reject older
   // searches and downloads when requests complete out of order.
   const missingTokenRequestsRef = useRef(new Map<string, object>())
@@ -482,15 +486,65 @@ function ReceiverPageWorkspace() {
       )
     })
     let suggestionCount = 0
+    const visualLookupEnabled =
+      typeof process !== 'undefined' &&
+      process.env.TARO_APP_CARE_VISUAL_LOOKUP === 'true' &&
+      typeof getTaroTextAiAvailability === 'function' &&
+      getTaroTextAiAvailability().available
+    const visualApiBase = visualLookupEnabled
+      ? apiBaseUrlFor('onlinePictograms') || apiBaseUrlFor('textAiFeatures')
+      : ''
 
-    records.forEach(record => {
-      if (!isMissingTokenRequestCurrent(record, ticket, snapshots.get(record.id)!)) return
-      const suggestions = suggestionsByToken.get(
+    for (const record of records) {
+      if (!isMissingTokenRequestCurrent(record, ticket, snapshots.get(record.id)!)) continue
+      let suggestions = suggestionsByToken.get(
         record.normalizedToken.trim().toLocaleLowerCase()
       ) || []
       if (!suggestions.length) {
         if (record.status === 'suggested') repositoryRef.current.reviewMissingToken(record.id, { status: 'new' })
-        return
+        continue
+      }
+
+      if (visualLookupEnabled && visualApiBase) {
+        const sampleText =
+          (Array.isArray(record.rawTextSamples) && record.rawTextSamples[record.rawTextSamples.length - 1]) ||
+          record.normalizedToken
+        const scope = receiverVisualIntent(record.normalizedToken, sampleText)
+        if (scope) {
+          const reviewed = await reviewPublicPictogramsForWeapp(suggestions, scope, {
+            apiBase: visualApiBase,
+            isCurrent: () =>
+              isMissingTokenRequestCurrent(record, ticket, snapshots.get(record.id)!),
+            fetchImageBytes: async url => {
+              try {
+                const imgRes = await Taro.request({
+                  url,
+                  method: 'GET',
+                  responseType: 'arraybuffer',
+                  timeout: 9000
+                })
+                if (
+                  imgRes.statusCode >= 200 &&
+                  imgRes.statusCode < 300 &&
+                  imgRes.data instanceof ArrayBuffer
+                ) {
+                  return imgRes.data
+                }
+                return null
+              } catch (_) {
+                return null
+              }
+            },
+            requestReview: input => taroCommunicationAiPort.reviewPictograms(input)
+          })
+          if (!isMissingTokenRequestCurrent(record, ticket, snapshots.get(record.id)!)) continue
+          suggestions = reviewed.suggestions
+        }
+      }
+
+      if (!suggestions.length) {
+        if (record.status === 'suggested') repositoryRef.current.reviewMissingToken(record.id, { status: 'new' })
+        continue
       }
 
       repositoryRef.current.reviewMissingToken(record.id, {
@@ -501,7 +555,7 @@ function ReceiverPageWorkspace() {
         source: `online:${suggestions[0].source.provider}`
       })
       suggestionCount += suggestions.length
-    })
+    }
 
     if (missingTokenScopeKey === getMissingTokenScopeKey() &&
         records.some(record => missingTokenRequestsRef.current.get(record.id) === ticket)) {
@@ -520,31 +574,8 @@ function ReceiverPageWorkspace() {
       const next = repositoryRef.current.recordMissingTokens(entry)
       setMissingTokenItems(next)
 
-      if (
-        !preparationMode &&
-        preferences.onlinePictogramSearchEnabled &&
-        taroPictogramSearchPort.configured
-      ) {
-        const recordIds = next
-          .filter(
-            record =>
-              record.status === 'new' &&
-              !attemptedAutomaticMissingTokenIdsRef.current.has(
-                record.id
-              )
-          )
-          .map(record => record.id)
-          .slice(0, 12)
-        recordIds.forEach(recordId =>
-          attemptedAutomaticMissingTokenIdsRef.current.add(recordId)
-        )
-        if (recordIds.length) {
-          void searchMissingTokensOnline(recordIds).catch(() => {
-            // Keep the text and manual retry entry available after transport failure.
-          })
-        }
-      }
-
+      // Recording or restoring a gap is local work. The existing search button
+      // is the explicit network boundary, including when online search is enabled.
       return true
     } catch (error) {
       return false

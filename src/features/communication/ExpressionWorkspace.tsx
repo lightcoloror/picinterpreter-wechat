@@ -63,6 +63,13 @@ import {
 } from '../../platform/taroSpeechPort'
 import BoardNavigator from './BoardNavigator'
 import PatientActionButton from './PatientActionButton'
+import {
+  buildWaterClarificationRequest,
+  readWaterClarification,
+  waterClarificationDenials,
+  type WaterClarificationChoice,
+  type WaterClarificationRecommendation
+} from './waterClarification'
 import PictogramImage from '../../components/PictogramImage'
 import ImageRepairControls from '../../components/ImageRepairControls'
 import PhrasePlaybackOverlay from './PhrasePlaybackOverlay'
@@ -200,6 +207,16 @@ export default function ExpressionWorkspace({
     useRef<CandidateAutoplayController | null>(null)
   const aiGenerationRef = useRef(0)
   const aiPendingRef = useRef(false)
+  const waterGenerationRef = useRef(0)
+  const [waterFollowup, setWaterFollowup] = useState<{
+    signature: string
+    loading: boolean
+    rejected: string[]
+    asked: string[]
+    recommendation: WaterClarificationRecommendation | null
+    selected: WaterClarificationChoice | null
+    notice: string
+  } | null>(null)
   const textAi = useTaroTextAiAvailability()
   const aiContextRef = useRef(textAi.contextKey)
   const pageActiveRef = useRef(true)
@@ -763,11 +780,12 @@ export default function ExpressionWorkspace({
       return
     }
 
-    setNotice(
-      onSavePhrase(savedPhrase)
-        ? '已收藏为常用语，下次可以一键使用。'
-        : '常用语保存失败，请稍后再试。'
-    )
+    try {
+      if (!onSavePhrase(savedPhrase)) throw new Error('本次收藏尚未保存。')
+      setNotice('已收藏为常用语，下次可以一键使用。')
+    } catch (error) {
+      setNotice(`${(error as Error).message || '常用语保存失败。'} 当前表达已保留，请整理后或稍后重试收藏。`)
+    }
   }
 
   const handleReusePhrase = (item: CommunicationSavedPhraseEntry) => {
@@ -968,6 +986,132 @@ export default function ExpressionWorkspace({
           setAiCompletion(value => value + 1)
       }
     }
+  }
+
+  const waterClarificationEnabled =
+    process.env.TARO_APP_CARE_ONLINE_CLARIFICATION === 'true'
+  useEffect(() => () => {
+    waterGenerationRef.current += 1
+  }, [])
+  const canStartWaterClarification = Boolean(
+    waterClarificationEnabled &&
+      textAi.available &&
+      buildWaterClarificationRequest(
+        session.pipeline.outputSnapshot,
+        waterClarificationDenials(
+          candidatesRejected ? session.pipeline.candidateSentences : []
+        )
+      )
+  )
+  const activeWaterFollowup =
+    waterFollowup && waterFollowup.signature === selectionSignature
+      ? waterFollowup
+      : null
+
+  const requestWaterClarification = async (
+    rejected: string[] = [],
+    asked: string[] = []
+  ) => {
+    const availability = getTaroTextAiAvailability()
+    if (!waterClarificationEnabled || !availability.available) {
+      setNotice(availability.message || '在线回问暂不可用。')
+      return
+    }
+    const request = buildWaterClarificationRequest(
+      session.pipeline.outputSnapshot,
+      rejected,
+      asked
+    )
+    if (!request) {
+      setWaterFollowup({
+        signature: selectionSignature,
+        loading: false,
+        rejected,
+        asked,
+        recommendation: null,
+        selected: null,
+        notice: '这一组回问选项已全部问完，可继续直接点选图卡。'
+      })
+      return
+    }
+    const generation = ++waterGenerationRef.current
+    const requestedSig = selectionSignature
+    setWaterFollowup({
+      signature: requestedSig,
+      loading: true,
+      rejected,
+      asked,
+      recommendation: null,
+      selected: null,
+      notice: '正在生成图卡回问选项…'
+    })
+    try {
+      const result = await taroCommunicationAiPort.generateSentences(request)
+      if (
+        generation !== waterGenerationRef.current ||
+        requestedSig !== selectionSignatureRef.current ||
+        availability.contextKey !== getTaroTextAiAvailability().contextKey
+      ) {
+        return
+      }
+      const recommendation =
+        result.ok && result.value
+          ? readWaterClarification(result.value, request, asked)
+          : null
+      setWaterFollowup({
+        signature: requestedSig,
+        loading: false,
+        rejected,
+        asked,
+        recommendation,
+        selected: null,
+        notice: recommendation
+          ? ''
+          : result.ok
+            ? '未能生成有效回问，请直接点选图卡表达。'
+            : result.message
+      })
+    } catch (_) {
+      if (
+        generation === waterGenerationRef.current &&
+        requestedSig === selectionSignatureRef.current
+      ) {
+        setWaterFollowup({
+          signature: requestedSig,
+          loading: false,
+          rejected,
+          asked,
+          recommendation: null,
+          selected: null,
+          notice: '在线回问暂不可用，请继续直接点选图卡。'
+        })
+      }
+    }
+  }
+
+  const handleConfirmWaterChoice = () => {
+    const choice = activeWaterFollowup?.selected
+    if (!choice) return
+    waterGenerationRef.current += 1
+    setCandidatesRejected(false)
+    candidatesRejectedRef.current = false
+    dispatch({
+      type: 'apply-ai-candidates',
+      response: {
+        candidates: [choice.sentence],
+        provider: 'water-clarification'
+      }
+    })
+    setWaterFollowup(null)
+    setNotice(`已选定回问意思：「${choice.sentence}」，请确认或朗读。`)
+  }
+
+  const handleRejectWaterChoice = () => {
+    if (!activeWaterFollowup?.recommendation || !activeWaterFollowup.selected) return
+    void requestWaterClarification(
+      [...activeWaterFollowup.rejected, activeWaterFollowup.selected.meaning],
+      [...activeWaterFollowup.asked, activeWaterFollowup.recommendation.signature]
+    )
   }
 
   return (
@@ -1330,6 +1474,89 @@ export default function ExpressionWorkspace({
                 label='撤销拒绝'
                 ariaLabel='撤销拒绝'
               />
+            )}
+            {canStartWaterClarification && (
+              <Button
+                id='expression-water-clarification-button'
+                className='button button--ai'
+                disabled={Boolean(activeWaterFollowup?.loading)}
+                onClick={() =>
+                  void requestWaterClarification(
+                    waterClarificationDenials(
+                      candidatesRejected ? session.pipeline.candidateSentences : []
+                    )
+                  )
+                }
+              >
+                {activeWaterFollowup?.loading ? '回问生成中...' : '在线图卡回问'}
+              </Button>
+            )}
+          </View>
+        )}
+
+        {activeWaterFollowup && (
+          <View id='expression-water-clarification' className='panel'>
+            <Text className='section-heading__title'>图卡回问澄清</Text>
+            {activeWaterFollowup.recommendation && (
+              <View>
+                <Text id='expression-water-question'>
+                  {activeWaterFollowup.recommendation.question}
+                </Text>
+                <View className='primary-actions'>
+                  {activeWaterFollowup.recommendation.options.map(option => {
+                    const isSelected =
+                      activeWaterFollowup.selected?.meaning === option.meaning
+                    return (
+                      <Button
+                        key={option.meaning}
+                        className={
+                          isSelected
+                            ? 'button button--primary'
+                            : 'button button--outline'
+                        }
+                        onClick={() =>
+                          setWaterFollowup(current =>
+                            current ? { ...current, selected: option } : current
+                          )
+                        }
+                      >
+                        {option.meaning}（{option.cardLabels.join(' + ')}）
+                      </Button>
+                    )
+                  })}
+                </View>
+                <View className='primary-actions'>
+                  <Button
+                    id='expression-water-confirm-button'
+                    className='button button--primary'
+                    disabled={!activeWaterFollowup.selected}
+                    onClick={handleConfirmWaterChoice}
+                  >
+                    ✓ 确认此意
+                  </Button>
+                  <Button
+                    id='expression-water-reject-button'
+                    className='button button--outline'
+                    disabled={!activeWaterFollowup.selected}
+                    onClick={handleRejectWaterChoice}
+                  >
+                    ✕ 不是这个
+                  </Button>
+                  <Button
+                    id='expression-water-close-button'
+                    className='button button--quiet'
+                    onClick={() => {
+                      waterGenerationRef.current += 1
+                      setWaterFollowup(null)
+                    }}
+                  >
+                    关闭回问
+                  </Button>
+                </View>
+              </View>
+            )}
+            {activeWaterFollowup.notice && (
+              <Text className='storage-notice'>{activeWaterFollowup.notice}</Text>
             )}
           </View>
         )}

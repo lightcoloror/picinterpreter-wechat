@@ -25,6 +25,25 @@ export interface CommunicationAiSentenceResponse {
   candidates: string[]
   provider: string
   isOfflineFallback: boolean
+  composedMeaningIndexes?: number[]
+}
+
+export interface CommunicationAiPictogramReviewCandidate {
+  id: string
+  sha256: string
+}
+
+export interface CommunicationAiPictogramReviewItem {
+  id: string
+  sha256: string
+  verdict: 'match' | 'conflict' | 'uncertain'
+  observed: string
+}
+
+export interface CommunicationAiPictogramReviewResponse {
+  reviews: CommunicationAiPictogramReviewItem[]
+  provider: string
+  isOfflineFallback: boolean
 }
 
 export interface CommunicationAiCandidateFeedback {
@@ -110,11 +129,18 @@ export interface CommunicationAiPort {
   generateSentences(input: {
     pictogramLabels: string[]
     candidateCount?: number
+    candidateMode?: 'compose-question'
+    meaningOptions?: string[]
     recentSentences?: string[]
     candidateFeedback?: CommunicationAiCandidateFeedback[]
     scene?: ConversationScene
     context?: { recentSentences?: string[]; candidateFeedback?: CommunicationAiCandidateFeedback[]; scene?: ConversationScene }
   }): Promise<CommunicationAiResult<CommunicationAiSentenceResponse>>
+  reviewPictograms(input: {
+    intent: string
+    criticalFeatures: string[]
+    candidates: CommunicationAiPictogramReviewCandidate[]
+  }): Promise<CommunicationAiResult<CommunicationAiPictogramReviewResponse>>
   generatePictogram(input: {
     label: string
   }): Promise<CommunicationAiResult<CommunicationAiPictogramResponse>>
@@ -264,6 +290,7 @@ export function createCommunicationAiPort(
     draftContext?: any
   ): Promise<CommunicationAiResult<unknown>> {
     const textOperation = ['/gpt/communication/sentences', '/gpt/communication/resegment',
+      '/gpt/communication/pictogram-review',
       '/gpt/communication/health', '/gpt/communication/usage'].includes(path)
     const requestBaseUrl = textOperation ? textApiBaseUrl : apiBaseUrl
     if (!hasHttpOrigin(requestBaseUrl)) {
@@ -458,25 +485,38 @@ export function createCommunicationAiPort(
         return { ok: false, message: '请先选择图片，再生成候选句。' }
       }
 
+      const isComposeQuestion = input.candidateMode === 'compose-question'
+      const meaningOptions = isComposeQuestion
+        ? normalizeList(input.meaningOptions, 6, MAX_TEXT_LENGTH)
+        : []
       const candidateCount = Math.max(1, Math.min(MAX_CANDIDATES, Number(input.candidateCount) || 3))
+      // Keep conversation history on-device even if the shared Web builder
+      // supplies recent sentences. The server still receives the current input.
+      const context = {
+        recentSentences: [],
+        candidateFeedback: normalizeCandidateFeedback(
+          input.context?.candidateFeedback || input.candidateFeedback
+        ),
+        ...(input.context?.scene || input.scene ? { scene: input.context?.scene || input.scene } : {})
+      }
+      const payloadBody: Record<string, unknown> = isComposeQuestion
+        ? {
+            pictogramLabels,
+            candidateMode: 'compose-question',
+            meaningOptions,
+            context
+          }
+        : {
+            pictogramLabels,
+            candidateCount,
+            context
+          }
       const result = await requestAuthenticated(
         '/gpt/communication/sentences',
         'POST',
-        {
-          pictogramLabels,
-          candidateCount,
-          context: {
-            recentSentences: normalizeList(
-              input.context?.recentSentences || input.recentSentences,
-              MAX_CONTEXT_SENTENCES,
-              MAX_TEXT_LENGTH
-            ),
-            candidateFeedback: normalizeCandidateFeedback(
-              input.context?.candidateFeedback || input.candidateFeedback
-            ),
-            ...(input.context?.scene || input.scene ? { scene: input.context?.scene || input.scene } : {})
-          }
-        }, localIdentity, getExpressionDraftRequestContext(input)
+        payloadBody,
+        localIdentity,
+        getExpressionDraftRequestContext(input)
       )
       if (!result.ok) return { ok: false, message: result.message,
         ...(result.code ? { code: result.code } : {}),
@@ -493,6 +533,11 @@ export function createCommunicationAiPort(
       if (!candidates.length) {
         return { ok: false, message: 'AI 未返回可用句子，已保留本地候选。' }
       }
+      const composedMeaningIndexes = Array.isArray(raw.composedMeaningIndexes)
+        ? raw.composedMeaningIndexes
+            .map(Number)
+            .filter(index => Number.isInteger(index) && index >= 1 && index <= 6)
+        : undefined
 
       return {
         ok: true,
@@ -500,7 +545,80 @@ export function createCommunicationAiPort(
         value: {
           candidates,
           provider: String(raw.provider || 'cboard-api-ai'),
-          isOfflineFallback: false
+          isOfflineFallback: Boolean(raw.isOfflineFallback),
+          ...(composedMeaningIndexes && composedMeaningIndexes.length
+            ? { composedMeaningIndexes }
+            : {})
+        }
+      }
+    },
+
+    async reviewPictograms(input) {
+      const intent = String(input?.intent || '').trim().slice(0, MAX_TEXT_LENGTH)
+      const criticalFeatures = normalizeList(input?.criticalFeatures, 6, MAX_TEXT_LENGTH)
+      const candidates = (Array.isArray(input?.candidates) ? input.candidates : [])
+        .map(item => ({
+          id: String(item?.id || '').trim(),
+          sha256: String(item?.sha256 || '').trim().toLowerCase()
+        }))
+        .filter(item => item.id && /^[a-f0-9]{64}$/.test(item.sha256))
+        .slice(0, 4)
+
+      if (!intent || !criticalFeatures.length || !candidates.length) {
+        return { ok: false, message: '图义核验参数无效。' }
+      }
+
+      const result = await requestAuthenticated(
+        '/gpt/communication/pictogram-review',
+        'POST',
+        { intent, criticalFeatures, candidates }
+      )
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.message,
+          ...(result.code ? { code: result.code } : {}),
+          ...(result.status ? { status: result.status } : {})
+        }
+      }
+
+      const raw = result.value as Record<string, unknown>
+      const rawReviews = Array.isArray(raw?.reviews) ? raw.reviews : []
+      if (rawReviews.length !== candidates.length) {
+        return { ok: false, message: '图义核验返回数量不匹配，已忽略。' }
+      }
+      const expected = new Map(candidates.map(item => [item.id, item.sha256]))
+      const verdicts = new Set(['match', 'conflict', 'uncertain'])
+      const accepted: CommunicationAiPictogramReviewItem[] = []
+      for (const item of rawReviews) {
+        const row = item as Record<string, unknown>
+        const id = String(row?.id || '')
+        const sha256 = String(row?.sha256 || '').toLowerCase()
+        const verdict = String(row?.verdict || '')
+        if (
+          !id ||
+          expected.get(id) !== sha256 ||
+          !verdicts.has(verdict) ||
+          typeof row?.observed !== 'string'
+        ) {
+          return { ok: false, message: '图义核验返回与候选图指纹不匹配，已忽略。' }
+        }
+        expected.delete(id)
+        accepted.push({
+          id,
+          sha256,
+          verdict: verdict as 'match' | 'conflict' | 'uncertain',
+          observed: row.observed
+        })
+      }
+
+      return {
+        ok: true,
+        message: '已完成 AI 图义核验。',
+        value: {
+          reviews: accepted,
+          provider: String(raw.provider || 'cboard-api-ai'),
+          isOfflineFallback: Boolean(raw.isOfflineFallback)
         }
       }
     },

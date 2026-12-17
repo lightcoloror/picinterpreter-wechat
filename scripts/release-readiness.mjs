@@ -204,6 +204,17 @@ async function run() {
     JSON.parse(readFileSync(configPath, 'utf8')),
     buildManifest
   )
+  try {
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('./check-symbol-licenses.mjs', import.meta.url)),
+      '--formal-release'
+    ], { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (error) {
+    const detail = typeof error.stderr === 'string' ? error.stderr.trim() : ''
+    result.issues.push('正式图符检查未通过，请运行 npm run check:symbol-licenses:formal。')
+    if (detail) console.error(detail)
+    result.ready = false
+  }
   if (hasSourceChanges(process.cwd())) {
     result.issues.push('正式代码包对应源码存在未提交修改或未跟踪文件。')
     result.ready = false

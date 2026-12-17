@@ -36,6 +36,13 @@ declare module '@cboard-communication-core/dialectNormalization' {
 
   export function normalizeDialectText(value: unknown): string
 
+  export function simplifyTraditionalChineseText(value: unknown): string
+
+  export function hasLocalDialectNormalization(
+    text: unknown,
+    dialect?: CommunicationDialect
+  ): boolean
+
   export function buildLocalDialectNormalization(
     text: unknown,
     dialect?: CommunicationDialect

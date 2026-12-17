@@ -325,3 +325,56 @@ test('retains caller identity on legacy requests and attaches no care headers to
     expect(params.header['Idempotency-Key']).toBeUndefined()
   }
 })
+
+test('compose-question sentences and pictogram-review travel through the Care funded idempotent lane', async () => {
+  const port = createTaroCommunicationAiPort()
+  h.transport.mockResolvedValueOnce({
+    statusCode: 200,
+    data: {
+      candidates: ['水洒了，还是你要冷水？'],
+      composedMeaningIndexes: [1, 3],
+      isOfflineFallback: false
+    },
+    params: {}
+  } as any)
+  const question = await port.generateSentences({
+    pictogramLabels: ['我', '水'],
+    candidateMode: 'compose-question',
+    meaningOptions: ['水洒了', '不想喝水', '你要冷水', '想喝热水']
+  })
+  expect(question.ok).toBe(true)
+  expect(question.value?.composedMeaningIndexes).toEqual([1, 3])
+  expect(h.transport.mock.calls[0][0].data).toMatchObject({
+    candidateMode: 'compose-question',
+    meaningOptions: ['水洒了', '不想喝水', '你要冷水', '想喝热水']
+  })
+  expect(h.transport.mock.calls[0][0].header['Idempotency-Key']).toMatch(/^cai_[a-f0-9]{64}$/)
+
+  const hash = 'a'.repeat(64)
+  h.transport.mockResolvedValueOnce({
+    statusCode: 200,
+    data: {
+      reviews: [
+        {
+          id: '/pictograms/curated/glasses_case/image',
+          sha256: hash,
+          verdict: 'match',
+          observed: '眼镜盒'
+        }
+      ],
+      isOfflineFallback: false
+    },
+    params: {}
+  } as any)
+  const review = await port.reviewPictograms({
+    intent: '眼镜盒',
+    criticalFeatures: ['要看得到用于装眼镜的盒子'],
+    candidates: [{ id: '/pictograms/curated/glasses_case/image', sha256: hash }]
+  })
+  expect(review.ok).toBe(true)
+  expect(review.value?.reviews[0].verdict).toBe('match')
+  expect(h.transport.mock.calls[1][0].url).toBe('https://api.example.test/api/gpt/communication/pictogram-review')
+  expect(h.transport.mock.calls[1][0].header['X-Care-Profile-Id']).toBe('profile-synthetic-a')
+  expect(h.transport.mock.calls[1][0].header['X-Care-Funding-Id']).toBe('funding-synthetic-a')
+  expect(h.transport.mock.calls[1][0].header['Idempotency-Key']).toMatch(/^cai_[a-f0-9]{64}$/)
+})

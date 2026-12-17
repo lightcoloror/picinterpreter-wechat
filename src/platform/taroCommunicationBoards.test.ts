@@ -26,7 +26,7 @@ test('new patient can use packaged adult-care symbols without saving them into t
   expect(h.save).not.toHaveBeenCalled()
 })
 
-test('patient library takes precedence, removed data is not restored, and locked access stays empty', () => {
+test('patient library takes precedence and locked access displays only the bundled boards', () => {
   const sourceRootTiles = [...DEFAULT_BOARD_FIXTURES.find(board => board.id === 'root')!.tiles]
   const own = [{ id: 'private-patient-a', name: 'patient test board', tiles: [] }]
   h.boards = own
@@ -50,7 +50,10 @@ test('patient library takes precedence, removed data is not restored, and locked
   expect(loadCommunicationBoards().some(board => board.id === 'private-patient-a')).toBe(false)
   expect(h.save).not.toHaveBeenCalled()
   h.locked = true
-  expect(loadCommunicationBoards()).toEqual([])
+  h.boards = own
+  expect(loadCommunicationBoards()).toBe(DEFAULT_BOARD_FIXTURES)
+  expect(h.boards).toBe(own)
+  expect(h.save).not.toHaveBeenCalled()
   h.locked = false
 })
 

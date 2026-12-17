@@ -51,7 +51,10 @@ export function createTaroCommunicationAiPort() {
     const operation = options.url === aiBase() + '/gpt/communication/sentences'
       ? 'communication-sentences'
       : options.url === aiBase() + '/gpt/communication/resegment'
-        ? 'communication-resegment' : ''
+        ? 'communication-resegment'
+        : options.url === aiBase() + '/gpt/communication/pictogram-review'
+          ? 'communication-pictogram-review'
+          : ''
     // Legacy non-Care endpoints retain their prior transport. Durable replay is
     // guaranteed here only for the server's Care-funded text AI workflow.
     if (process.env.TARO_APP_CARE_COLLABORATION !== 'true' || !operation) {

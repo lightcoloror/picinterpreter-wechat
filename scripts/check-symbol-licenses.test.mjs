@@ -16,12 +16,31 @@ const script = path.join(fixture, 'scripts/check-symbol-licenses.mjs')
 writeFileSync(script, readFileSync(fileURLToPath(new URL('./check-symbol-licenses.mjs', import.meta.url))))
 const reviewed = { id: 'known', label: 'Synthetic', pictogramProvider: 'mulberry' }
 writeFileSync(path.join(fixture, 'compliance/symbol-release-review.json'), JSON.stringify({ providers: { mulberry: { status: 'approved', expectedTileCount: 1 } } }))
-function run(tiles, formal = true, sourceTiles = tiles) {
-  writeFileSync(path.join(sourceDirectory, 'boards.json'), JSON.stringify({ advanced: [{ id: 'synthetic', tiles: sourceTiles.map(tile => ({ ...tile, image: `/symbols/${tile.pictogramProvider}/source.svg` })) }] }))
+const inventoryPath = path.join(fixture, 'compliance/symbol-license-inventory.json')
+function sourceFor(tiles) {
+  return JSON.stringify({ advanced: [{ id: 'synthetic', tiles: tiles.map(tile => ({
+    ...tile, image: tile.image || `/symbols/${tile.pictogramProvider}/source.svg`
+  })) }] })
+}
+function run(tiles, formal = true, sourceTiles = tiles, { snapshot = sourceFor(sourceTiles), write = false } = {}) {
+  writeFileSync(path.join(sourceDirectory, 'boards.json'), sourceFor(sourceTiles))
   writeFileSync(path.join(fixture, 'src/generated/cboardDefaultBoards.json'), JSON.stringify([{ id: 'synthetic', tiles }]))
-  return spawnSync(process.execPath, [script, ...(formal ? ['--formal-release'] : [])], { encoding: 'utf8', windowsHide: true })
+  writeFileSync(path.join(fixture, 'src/generated/cboardDefaultBoards.manifest.json'),
+    JSON.stringify({ boardsSha256: createHash('sha256').update(snapshot).digest('hex') }))
+  const options = [...(formal ? ['--formal-release'] : []), ...(write ? ['--write-inventory'] : [])]
+  return spawnSync(process.execPath, [script, ...options], { encoding: 'utf8', windowsHide: true })
 }
 assert.equal(run([reviewed]).status, 0)
+const sameProviderChange = [{ ...reviewed, image: '/symbols/mulberry/changed.svg' }]
+assert.equal(run([reviewed], false, sameProviderChange, { snapshot: sourceFor([reviewed]) }).status, 0)
+const stale = run([reviewed], true, sameProviderChange, { snapshot: sourceFor([reviewed]) })
+assert.equal(stale.status, 1)
+assert.match(stale.stderr, /different CBoard source snapshot/)
+writeFileSync(inventoryPath, 'original inventory')
+assert.equal(run([reviewed], false, sameProviderChange, { snapshot: sourceFor([reviewed]), write: true }).status, 1)
+assert.equal(readFileSync(inventoryPath, 'utf8'), 'original inventory')
+assert.equal(run([reviewed], false, [reviewed], { write: true }).status, 0)
+assert.equal(JSON.parse(readFileSync(inventoryPath, 'utf8')).items[0].sourceImage, '/symbols/mulberry/source.svg')
 for (const formal of [false, true]) {
   const result = run([reviewed, { id: 'unknown', pictogramProvider: 'unreviewed-source' }], formal)
   assert.equal(result.status, 1)

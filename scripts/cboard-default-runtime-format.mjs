@@ -12,6 +12,7 @@ const SOURCE_BOARD_FIELDS = [
   'isPublic',
   'name',
   'nameKey',
+  'reviewedCatalogVersion',
   'tiles'
 ]
 
@@ -27,6 +28,7 @@ const SOURCE_TILE_FIELDS = [
   'loadBoard',
   'pictogramOriginalId',
   'pictogramProvider',
+  'reviewedAt',
   'vocalization'
 ]
 

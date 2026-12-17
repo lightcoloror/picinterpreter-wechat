@@ -88,7 +88,8 @@ describe('symbol release gate', () => {
       .toEqual([])
   })
 
-  it('exercises the build checker with synthetic legacy and frozen releases', () => {
+  // This integration case launches multiple Node processes and can be slower in a parallel run.
+  it('exercises the build checker with synthetic legacy and frozen releases', { timeout: 20_000 }, () => {
     const prefix = path.resolve('.symbol-release-test-')
     const root = mkdtempSync(prefix)
     try {

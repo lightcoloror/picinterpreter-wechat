@@ -12,12 +12,16 @@ const emergencyPath = path.join(fixture, 'src/assets/emergency/manifest.json')
 writeFileSync(emergencyPath, JSON.stringify({ assets: [] }))
 const sourceDirectory = path.join(process.env.TEST_TMP_ROOT, 'cboard/src/api')
 mkdirSync(sourceDirectory, { recursive: true })
+const sourceFile = path.join(sourceDirectory, 'boards.json')
+const generatedManifest = path.join(fixture, 'src/generated/cboardDefaultBoards.manifest.json')
 const script = path.join(fixture, 'scripts/check-symbol-licenses.mjs')
 writeFileSync(script, readFileSync(fileURLToPath(new URL('./check-symbol-licenses.mjs', import.meta.url))))
 const reviewed = { id: 'known', label: 'Synthetic', pictogramProvider: 'mulberry' }
 writeFileSync(path.join(fixture, 'compliance/symbol-release-review.json'), JSON.stringify({ providers: { mulberry: { status: 'approved', expectedTileCount: 1 } } }))
 function run(tiles, formal = true, sourceTiles = tiles) {
-  writeFileSync(path.join(sourceDirectory, 'boards.json'), JSON.stringify({ advanced: [{ id: 'synthetic', tiles: sourceTiles.map(tile => ({ ...tile, image: `/symbols/${tile.pictogramProvider}/source.svg` })) }] }))
+  const source = JSON.stringify({ advanced: [{ id: 'synthetic', tiles: sourceTiles.map(tile => ({ ...tile, image: `/symbols/${tile.pictogramProvider}/source.svg` })) }] })
+  writeFileSync(sourceFile, source)
+  writeFileSync(generatedManifest, JSON.stringify({ boardsSha256: createHash('sha256').update(source).digest('hex') }))
   writeFileSync(path.join(fixture, 'src/generated/cboardDefaultBoards.json'), JSON.stringify([{ id: 'synthetic', tiles }]))
   return spawnSync(process.execPath, [script, ...(formal ? ['--formal-release'] : [])], { encoding: 'utf8', windowsHide: true })
 }
@@ -72,12 +76,14 @@ function runFrozen(overrides) {
 }
 
 assert.equal(runFrozen({}).status, 0)
-const sourceFile = path.join(sourceDirectory, 'boards.json')
-const generatedManifest = path.join(fixture, 'src/generated/cboardDefaultBoards.manifest.json')
 const explicitSource = [script, `--source-boards=${sourceFile}`, '--require-frozen-release']
 const checkExplicitSource = () => spawnSync(process.execPath, explicitSource, { encoding: 'utf8', windowsHide: true })
 writeFileSync(generatedManifest, JSON.stringify({ boardsSha256: '0'.repeat(64) }))
-assert.match(checkExplicitSource().stderr, /do not match the generated boards provenance hash/)
+const staleDefaultSource = spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true })
+for (const result of [staleDefaultSource, checkExplicitSource()]) {
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /do not match the generated boards provenance hash/)
+}
 writeFileSync(generatedManifest, JSON.stringify({
   boardsSha256: createHash('sha256').update(readFileSync(sourceFile)).digest('hex')
 }))

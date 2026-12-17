@@ -24,12 +24,15 @@ const sourceBoardsOption = process.argv.find(argument => argument.startsWith('--
 const sourceBoardsPath = sourceBoardsOption
   ? path.resolve(sourceBoardsOption.slice('--source-boards='.length))
   : path.resolve(projectRoot, '../cboard/src/api/boards.json')
+if (!existsSync(sourceBoardsPath)) {
+  console.error('Source boards are missing. Pass --source-boards=<file> for the source listed in the generated boards manifest.')
+  process.exit(1)
+}
 const sourceBoardsBytes = readFileSync(sourceBoardsPath)
-if (sourceBoardsOption) {
-  const generated = JSON.parse(readFileSync(path.join(projectRoot, 'src/generated/cboardDefaultBoards.manifest.json'), 'utf8'))
-  if (createHash('sha256').update(sourceBoardsBytes).digest('hex') !== generated.boardsSha256) {
-    throw new Error('Explicit source boards do not match the generated boards provenance hash.')
-  }
+const generated = JSON.parse(readFileSync(path.join(projectRoot, 'src/generated/cboardDefaultBoards.manifest.json'), 'utf8'))
+if (createHash('sha256').update(sourceBoardsBytes).digest('hex') !== generated.boardsSha256) {
+  console.error('Source boards do not match the generated boards provenance hash. Pass the matching source with --source-boards=<file>.')
+  process.exit(1)
 }
 const sourceBoards = JSON.parse(sourceBoardsBytes.toString('utf8')).advanced
 const sourceImages = new Map(Object.values(sourceBoards).flatMap(board =>

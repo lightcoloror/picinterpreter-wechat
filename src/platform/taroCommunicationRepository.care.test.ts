@@ -100,7 +100,7 @@ test.each([undefined, [], ['read']])('readonly or unknown care grants reject per
   const key = careScopedKey('cboard_communication_personal_image_preferences')
   const originalValue = h.values.get(key)
   expect(() => repository.savePersonalImagePreference({
-    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: '/tmp/image.jpg'
+    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: 'wxfile://usr/synthetic-image.jpg'
   } as any)).toThrow('当前档案未授予熟悉图片偏好编辑权限')
   expect(h.values.get(key)).toBe(originalValue)
   expect(h.values.has(careScopedKey('care-pending-personalImagePreferences'))).toBe(false)
@@ -112,7 +112,7 @@ test('preferences.edit allows personal image preference persistence and pending 
   })
   const repository = createTaroCommunicationRepository()
   expect(repository.savePersonalImagePreference({
-    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: '/tmp/image.jpg'
+    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: 'wxfile://usr/synthetic-image.jpg'
   } as any)).toMatchObject({ tileId: 'tile', boardId: 'board' })
   expect(h.values.has(careScopedKey('cboard_communication_personal_image_preferences'))).toBe(true)
   expect(h.values.has(careScopedKey('care-pending-personalImagePreferences'))).toBe(true)
@@ -121,7 +121,7 @@ test('preferences.edit allows personal image preference persistence and pending 
 test('cloud hydration can project personal image preferences without creating a pending edit', () => {
   const repository = createTaroCommunicationRepository()
   withCareHydration(() => repository.savePersonalImagePreference({
-    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: '/tmp/image.jpg'
+    tileId: 'tile', boardId: 'board', labelSnapshot: '熟悉物品', image: 'wxfile://usr/synthetic-image.jpg'
   } as any))
   expect(h.values.has(careScopedKey('cboard_communication_personal_image_preferences'))).toBe(true)
   expect(h.values.has(careScopedKey('care-pending-personalImagePreferences'))).toBe(false)

@@ -25,15 +25,15 @@
 共用边界：`scripts/weapp_runtime_restart_boundary.py`。离线测试：`scripts/test_weapp_runtime_restart_boundary.py`。现有项目验收入口已复用该模块：
 
 ```powershell
-# 在工作区 D:/used-by-codex 下执行；先完成 wechatide 技能要求的工具检查。
+# 将 <WORKSPACE_ROOT> 替换为工作区根目录，并在该目录执行；先完成 wechatide 技能要求的工具检查。
 # s0 必须替换为本次实际 open 回执的窗口 ID，不能猜测。
 python -B outputs/tuyujia-expression-draft-20261020/mini-runtime-restart.py `
-  --project D:/used-by-codex/fork-cboard/cboard-wechat-poc/dist-local-20261021-expression-draft-v2 `
+  --project "<WORKSPACE_ROOT>/fork-cboard/cboard-wechat-poc/dist-local-20261021-expression-draft-v2" `
   --mode close-open `
   --synthetic-scope-prefix communication-v2:offline:synthetic-close-family:synthetic-close-profile: `
   --window-id s0 `
   --storage-namespace 0 `
-  --evidence-root D:/used-by-codex/outputs/tuyujia-mini-draft-close-reopen-20261021 `
+  --evidence-root "<WORKSPACE_ROOT>/outputs/tuyujia-mini-draft-close-reopen-20261021" `
   --output unique-close-open-evidence.json
 ```
 

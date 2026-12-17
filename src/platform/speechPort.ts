@@ -1,3 +1,5 @@
+import type { WechatTurn } from './wechatTurnInterruptCoordinator'
+
 export interface SpeechResult {
   ok: boolean
   message: string
@@ -14,6 +16,7 @@ export interface SpeechResult {
 export interface SpeechOptions {
   rate?: number
   voice?: string
+  turn?: Pick<WechatTurn, 'turnId' | 'generation'>
 }
 
 export interface SpeechPort {

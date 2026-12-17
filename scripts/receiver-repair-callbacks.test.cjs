@@ -132,3 +132,23 @@ test('cancel repair invalidates every pending input and restores original only a
   assert.equal(context.dialectAudioGenerationRef.current, 2);
   assert.deepEqual(calls, ['cancel-recognition', 'cancel-dialect', 'stop', '合成原句']);
 });
+
+test('resumed audio is claimable only against the unchanged draft and matching account and turn', () => {
+  const session = { inputText: '合成原句' };
+  const turn = { turnId: 'session-turn-7', generation: 7, accountScope: 'user:synthetic', session };
+  const queuedAudioTurnRef = { current: turn };
+  const entry = { audioId: turn.turnId, generation: turn.generation, accountScope: turn.accountScope };
+  let accountScope = turn.accountScope;
+  const context = { session, queuedAudioTurnRef, taroDialectAudioRecognitionPort: { accountScope: () => accountScope } };
+  const canClaim = extract('canClaimAudio', context);
+  assert.equal(canClaim(entry), true);
+  assert.equal(canClaim({ ...entry, audioId: 'old-turn' }), false);
+  assert.equal(canClaim({ ...entry, generation: 6 }), false);
+  assert.equal(canClaim({ ...entry, accountScope: 'user:other' }), false);
+  accountScope = 'user:other';
+  assert.equal(canClaim(entry), false);
+  accountScope = turn.accountScope;
+  assert.equal(extract('canClaimAudio', { ...context, session: { inputText: '用户手工改写' } })(entry), false);
+  queuedAudioTurnRef.current = null;
+  assert.ok(!canClaim(entry));
+});

@@ -100,7 +100,7 @@ class RestartBoundaryTests(unittest.TestCase):
 
     def test_disk_reader_exact_project_namespace_and_no_other_values(self):
         with tempfile.TemporaryDirectory() as folder:
-            project = "D:\\synthetic\\candidate"
+            project = str(Path(folder) / "synthetic-project")
             file = Path(folder) / f"storage_{project_hash(project)}_test.json"
             entries = {key: {"data": value} for key, value in VALUES.items()}
             file.write_text(json.dumps({"0": {**entries, "another-user": {"data": "PRIVATE_DO_NOT_RETURN"}},

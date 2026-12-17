@@ -212,7 +212,11 @@ export function createServerSpeechPort(
               },
               header: {
                 'Content-Type': 'application/json',
-                Authorization: 'Bearer ' + token
+                Authorization: 'Bearer ' + token,
+                ...(options.turn ? {
+                  'X-Turn-Id': options.turn.turnId,
+                  'X-Turn-Generation': String(options.turn.generation)
+                } : {})
               },
               responseType: 'arraybuffer'
             })

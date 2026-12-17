@@ -113,6 +113,20 @@ describe('server speech port', () => {
     expect(harness.audio.destroy).toHaveBeenCalledOnce()
   })
 
+  test('passes the turn identity to server speech and discards its late audio after stop', async () => {
+    const harness = createHarness({ deferRequest: true })
+    const result = harness.port.speak('需要帮助。', { turn: { turnId: 'turn-22', generation: 3 } })
+    expect(harness.request).toHaveBeenCalledWith(expect.objectContaining({
+      header: expect.objectContaining({ 'X-Turn-Id': 'turn-22', 'X-Turn-Generation': '3' })
+    }))
+    harness.port.stop()
+    await expect(result).resolves.toMatchObject({ reason: 'stopped' })
+    harness.resolveRequest()
+    await Promise.resolve()
+    expect(harness.writeTempAudio).not.toHaveBeenCalled()
+    expect(harness.audio.play).not.toHaveBeenCalled()
+  })
+
   test('cleans up and settles when playback fails', async () => {
     const harness = createHarness()
     const result = harness.port.speak('需要帮助。')

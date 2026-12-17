@@ -15,7 +15,7 @@ declare module '@cboard-communication-core/dialectAudioRecognition' {
   export interface DialectAudioRecognitionResponse {
     text: string
     dialect: 'cantonese'
-    engine: '16k_yue'
+    engine: '16k_yue' | 'bigmodel' | 'sensevoice-small'
     provider: string
     audioDurationMs: number
     audioStored: false

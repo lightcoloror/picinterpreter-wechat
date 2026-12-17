@@ -5,6 +5,7 @@ import {
   type DialectAudioRecognitionResponse
 } from '@cboard-communication-core/dialectAudioRecognition'
 import { getCommunicationEnhancementLimitMessage } from './communicationEnhancementError'
+import type { createWechatAudioOutbox } from './wechatAudioOutbox'
 
 export type DetectedSpeechLanguage = 'yue' | 'zh' | 'auto'
 
@@ -13,6 +14,7 @@ export interface DialectAudioRecognitionResult {
   message: string
   value?: DialectAudioRecognitionResponse
   detectedLang?: DetectedSpeechLanguage
+  audioId?: string
 }
 
 export interface DialectAudioRecorderStopEvent {
@@ -45,25 +47,20 @@ export interface DialectAudioRecorderManager {
 }
 
 interface DialectAudioRecognitionDependencies {
-  provider?: DialectAudioProviderMode
+  provider?: DialectAudioProviderMode | (() => DialectAudioProviderMode)
   apiBaseUrl: string
   getAuthToken: () => string
   getRecorderManager: () => DialectAudioRecorderManager
   getFileSize: (filePath: string) => Promise<number>
-  uploadFile: (options: {
-    url: string
-    filePath: string
-    name: 'audio'
-    header: Record<string, string>
-    timeout: number
-  }) => Promise<{ statusCode: number; data: unknown }>
   readFileArrayBuffer?: (filePath: string) => Promise<ArrayBuffer>
   requestBinary?: (options: {
     url: string
     data: ArrayBuffer
     header: Record<string, string>
     timeout: number
-  }) => Promise<{ statusCode: number; data: unknown }>
+  }) => PromiseLike<{ statusCode: number; data: unknown }> & { abort?: () => void }
+  getAccountScope?: () => string
+  outbox?: ReturnType<typeof createWechatAudioOutbox<DialectAudioRecognitionResponse>>
   unlinkFile: (filePath: string) => Promise<void>
   setTimer: (
     callback: () => void,
@@ -78,10 +75,11 @@ interface ActiveRequest {
   manager: DialectAudioRecorderManager
   resolve: (result: DialectAudioRecognitionResult) => void
   settled: boolean
+  provider: DialectAudioProviderMode
+  abortUpload?: () => void
   cancelled: boolean
   stopping: boolean
   phase: 'recording' | 'uploading'
-  tempFilePath: string
   cancelTimer: ReturnType<typeof setTimeout> | null
   handleStart: () => void
   handleStop: (event: DialectAudioRecorderStopEvent) => void
@@ -93,6 +91,7 @@ export interface DialectAudioRecognitionPort {
   readonly provider: DialectAudioProviderMode
   start(options: {
     consent: boolean
+    turn?: { turnId: string; generation: number }
   }): Promise<DialectAudioRecognitionResult>
   stop(): void
   cancel(): void
@@ -156,7 +155,7 @@ function hasHttpOrigin(value: string) {
   return /^https?:\/\/[^/]+/i.test(value)
 }
 
-function parseResponseData(value: unknown): Record<string, unknown> | null {
+export function parseDialectResponseData(value: unknown): Record<string, unknown> | null {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>
   }
@@ -180,10 +179,10 @@ export function parseSenseVoiceDetectedLang(
   return 'auto'
 }
 
-function getErrorMessage(
+function getDialectRecognitionErrorMessage(
   statusCode: number,
   responseData: unknown,
-  provider: DialectAudioProviderMode
+  provider: DialectAudioProviderMode = 'cboard-api'
 ) {
   const isSenseVoice = provider === 'sensevoice'
   const limitMessage = getCommunicationEnhancementLimitMessage(
@@ -216,16 +215,23 @@ function getErrorMessage(
     : '粤语录音识别暂时不可用，请继续手工输入。'
 }
 
+export class DialectRecognitionRequestError extends Error {
+  constructor(readonly statusCode: number, readonly data: unknown) {
+    super('Dialect recognition request failed')
+  }
+}
+
 export function createDialectAudioRecognitionPort(
   dependencies: DialectAudioRecognitionDependencies
 ): DialectAudioRecognitionPort {
-  const provider: DialectAudioProviderMode =
-    dependencies.provider === 'sensevoice' ? 'sensevoice' : 'cboard-api'
+  const currentProvider = () => typeof dependencies.provider === 'function'
+    ? dependencies.provider()
+    : dependencies.provider ?? 'cboard-api'
   const apiBaseUrl = normalizeBaseUrl(dependencies.apiBaseUrl)
-  const configured =
-    hasHttpOrigin(apiBaseUrl) &&
-    (provider === 'cboard-api' ||
-      Boolean(dependencies.readFileArrayBuffer && dependencies.requestBinary))
+  const isConfigured = (provider: DialectAudioProviderMode) => hasHttpOrigin(apiBaseUrl) &&
+    (provider === 'sensevoice'
+      ? Boolean(dependencies.readFileArrayBuffer && dependencies.requestBinary)
+      : Boolean(dependencies.outbox && dependencies.getAccountScope))
   let generation = 0
   let active: ActiveRequest | null = null
 
@@ -268,8 +274,6 @@ export function createDialectAudioRecognitionPort(
     request.resolve(result)
   }
 
-  const isSenseVoice = provider === 'sensevoice'
-
   const cancel = () => {
     const request = active
     if (!request || request.cancelled) return
@@ -277,12 +281,17 @@ export function createDialectAudioRecognitionPort(
     request.cancelled = true
     settle(request, {
       ok: false,
-      message: isSenseVoice ? '语音识别已取消。' : '粤语录音识别已取消。'
+      message: request.provider === 'sensevoice' ? '语音识别已取消。' : '粤语录音识别已取消。'
     })
 
+    if (request.phase === 'uploading') {
+      try { request.abortUpload?.() } finally { clearActive(request) }
+      return
+    }
     if (request.phase === 'recording') {
       try {
-        request.manager.stop()
+        if (!request.stopping) request.manager.stop()
+        if (active !== request || request.phase !== 'recording') return
         request.cancelTimer = dependencies.setTimer(
           () => clearActive(request),
           dependencies.cancelCleanupDelayMs
@@ -294,17 +303,19 @@ export function createDialectAudioRecognitionPort(
   }
 
   return {
-    configured,
-    provider,
+    get configured() { return isConfigured(currentProvider()) },
+    get provider() { return currentProvider() },
 
-    start({ consent }) {
+    start({ consent, turn }) {
+      const provider = currentProvider()
+      const isSenseVoice = provider === 'sensevoice'
       if (!consent) {
         return Promise.resolve({
           ok: false,
           message: '请先同意本次录音发送到服务端和外部语音提供方。'
         })
       }
-      if (!configured) {
+      if (!isConfigured(provider)) {
         return Promise.resolve({
           ok: false,
           message: isSenseVoice
@@ -313,7 +324,8 @@ export function createDialectAudioRecognitionPort(
         })
       }
       const token = String(dependencies.getAuthToken() || '').trim()
-      if (provider === 'cboard-api' && !token) {
+      const accountScope = dependencies.getAccountScope?.() || ''
+      if (!isSenseVoice && (!token || !accountScope)) {
         return Promise.resolve({
           ok: false,
           message: '登录后可使用粤语录音识别，当前仍可手工输入。'
@@ -348,23 +360,17 @@ export function createDialectAudioRecognitionPort(
         const handleStop = (event: DialectAudioRecorderStopEvent) => {
           void (async () => {
             const filePath = String(event.tempFilePath || '').trim()
-            request.tempFilePath = filePath
+            if (active !== request || request.phase !== 'recording') return
             request.phase = 'uploading'
-            if (request.cancelTimer) {
-              dependencies.clearTimer(request.cancelTimer)
-              request.cancelTimer = null
-            }
-
-            if (
-              request.cancelled ||
-              active !== request ||
-              request.generation !== requestGeneration
-            ) {
+            if (request.cancelled || request.generation !== generation) {
               await safeUnlink(filePath)
               clearActive(request)
               return
             }
 
+            const isCurrent = () => active === request && !request.cancelled &&
+              request.generation === generation && (dependencies.getAccountScope?.() || '') === accountScope
+            let queued = false
             try {
               const maxDurationMs =
                 isSenseVoice
@@ -393,6 +399,7 @@ export function createDialectAudioRecognitionPort(
                 type: isSenseVoice ? 'audio/wav' : 'audio/mpeg',
                 size: fileSize
               })
+              if (!isCurrent()) return
               if (!filePath || !validation.valid) {
                 settle(request, {
                   ok: false,
@@ -405,149 +412,86 @@ export function createDialectAudioRecognitionPort(
                 return
               }
 
-              let response: { statusCode: number; data: unknown }
-              if (isSenseVoice) {
-                const rawAudio = await dependencies.readFileArrayBuffer!(
-                  filePath
-                )
-                const wavBuffer = ensureWav16kMonoBuffer(rawAudio)
-                const wavValidation = validateDialectAudioFile({
-                  type: 'audio/wav',
-                  size: wavBuffer.byteLength
-                })
-                if (!wavValidation.valid) {
-                  settle(request, {
-                    ok: false,
-                    message:
-                      wavValidation.message || '没有读取到有效的语音录音。'
-                  })
-                  return
-                }
-                response = await dependencies.requestBinary!({
-                  url: apiBaseUrl + '/sensevoice?lang=auto',
-                  data: wavBuffer,
-                  header: {
-                    'Content-Type': 'audio/wav'
-                  },
-                  timeout: UPLOAD_TIMEOUT_MS
-                })
-              } else {
-                response = await dependencies.uploadFile({
-                  url: apiBaseUrl + '/gpt/communication/dialect-asr',
-                  filePath,
-                  name: 'audio',
-                  header: {
-                    Authorization: `Bearer ${token}`
-                  },
-                  timeout: UPLOAD_TIMEOUT_MS
-                })
-              }
-              if (
-                request.cancelled ||
-                active !== request ||
-                request.generation !== requestGeneration
-              ) {
+              if (!isSenseVoice) {
+                const audioId = dependencies.outbox!.enqueue(accountScope, filePath, fileSize, turn)
+                queued = true
+                const value = await dependencies.outbox!.run(audioId)
+                if (!isCurrent()) return
+                settle(request, value
+                  ? { ok: true, message: '粤语识别原文已返回，请人工确认。', value, audioId }
+                  : { ok: false, message: '录音已保存，将在可连接时重试。' })
                 return
               }
-              if (
-                response.statusCode < 200 ||
-                response.statusCode >= 300
-              ) {
+
+              const rawAudio = await dependencies.readFileArrayBuffer!(filePath)
+              if (!isCurrent()) return
+              const wavBuffer = ensureWav16kMonoBuffer(rawAudio)
+              const wavValidation = validateDialectAudioFile({ type: 'audio/wav', size: wavBuffer.byteLength })
+              if (!wavValidation.valid) {
+                settle(request, { ok: false, message: wavValidation.message || '没有读取到有效的语音录音。' })
+                return
+              }
+
+              const upload = dependencies.requestBinary!({
+                url: apiBaseUrl + '/sensevoice?lang=auto',
+                data: wavBuffer,
+                header: { 'Content-Type': 'audio/wav' },
+                timeout: UPLOAD_TIMEOUT_MS
+              })
+              request.abortUpload = upload.abort?.bind(upload)
+              const response = await upload
+              if (!isCurrent()) return
+              if (response.statusCode < 200 || response.statusCode >= 300) {
                 settle(request, {
                   ok: false,
-                  message: getErrorMessage(
-                    response.statusCode,
-                    response.data,
-                    provider
-                  )
+                  message: getDialectRecognitionErrorMessage(response.statusCode, response.data, provider)
                 })
                 return
               }
 
-              const payload = parseResponseData(response.data)
-              const detectedLang = isSenseVoice
-                ? parseSenseVoiceDetectedLang(payload && payload.raw)
-                : undefined
-              const normalizedPayload =
-                isSenseVoice && payload
-                  ? (() => {
-                      const text = String(payload.text || '').trim()
-                      if (!text) return null
-                      const serverDurationSec = Number(payload.duration)
-                      const durationMs =
-                        Number.isFinite(serverDurationSec) &&
-                        serverDurationSec > 0
-                          ? Math.round(serverDurationSec * 1000)
-                          : Number.isFinite(duration) && duration > 0
-                            ? Math.round(duration)
-                            : 0
-                      return {
-                        text,
-                        dialect: 'cantonese',
-                        engine: 'sensevoice-small',
-                        provider: 'sensevoice',
-                        audioDurationMs: durationMs,
-                        audioStored: false,
-                        providerProcessing: true
-                      }
-                    })()
-                  : payload
-              if (isSenseVoice && !normalizedPayload) {
-                settle(request, {
-                  ok: false,
-                  message: '没有识别到语音，请靠近麦克风重试。'
-                })
+              const payload = parseDialectResponseData(response.data)
+              const text = String(payload?.text || '').trim()
+              if (!text) {
+                settle(request, { ok: false, message: '没有识别到语音，请靠近麦克风重试。' })
                 return
               }
-              const value = normalizeDialectAudioRecognitionResponse(
-                normalizedPayload || {}
-              )
-              if (!value) {
-                settle(request, {
-                  ok: false,
-                  message: isSenseVoice
-                    ? '服务端返回的语音识别结果无效，请继续手工输入。'
-                    : '服务端返回的粤语识别结果无效，请继续手工输入。'
-                })
-                return
-              }
-
-              if (isSenseVoice) {
-                settle(request, {
-                  ok: true,
-                  message: '语音识别原文已返回，请人工确认。',
-                  value,
-                  detectedLang
-                })
-              } else {
-                settle(request, {
-                  ok: true,
-                  message: '粤语识别原文已返回，请人工确认。',
-                  value
-                })
-              }
+              const serverDurationSec = Number(payload?.duration)
+              const audioDurationMs = Number.isFinite(serverDurationSec) && serverDurationSec > 0
+                ? Math.round(serverDurationSec * 1000)
+                : Number.isFinite(duration) && duration > 0 ? Math.round(duration) : 0
+              const value = normalizeDialectAudioRecognitionResponse({
+                text, dialect: 'cantonese', engine: 'sensevoice-small', provider: 'sensevoice',
+                audioDurationMs, audioStored: false, providerProcessing: true
+              })
+              settle(request, value
+                ? { ok: true, message: '语音识别原文已返回，请人工确认。', value,
+                    detectedLang: parseSenseVoiceDetectedLang(payload?.raw) }
+                : { ok: false, message: '服务端返回的语音识别结果无效，请继续手工输入。' })
             } catch (error) {
-              settle(request, {
+              if (isCurrent()) settle(request, {
                 ok: false,
-                message: isSenseVoice
-                  ? '录音读取或上传失败，请检查网络后重试。'
-                  : '粤语录音读取或上传失败，请检查网络后重试。'
+                message: error instanceof DialectRecognitionRequestError
+                  ? getDialectRecognitionErrorMessage(error.statusCode, error.data, provider)
+                  : isSenseVoice
+                    ? '录音读取或上传失败，请检查网络后重试。'
+                    : '粤语录音保存或识别失败，请检查存储空间或网络。'
               })
             } finally {
-              await safeUnlink(filePath)
+              if (!queued) await safeUnlink(filePath)
+              if (!request.settled) settle(request, { ok: false, message: '粤语录音识别已取消。' })
               clearActive(request)
             }
           })()
         }
 
         const handleError = () => {
+          if (active !== request || request.phase !== 'recording') return
           settle(request, {
             ok: false,
             message: isSenseVoice
               ? '语音录音失败，请检查麦克风权限后重试。'
               : '粤语录音失败，请检查麦克风权限后重试。'
           })
-          void safeUnlink(request.tempFilePath)
           clearActive(request)
         }
 
@@ -556,10 +500,10 @@ export function createDialectAudioRecognitionPort(
           manager,
           resolve,
           settled: false,
+          provider,
           cancelled: false,
           stopping: false,
           phase: 'recording',
-          tempFilePath: '',
           cancelTimer: null,
           handleStart,
           handleStop,
@@ -616,7 +560,7 @@ export function createDialectAudioRecognitionPort(
       } catch (error) {
         settle(request, {
           ok: false,
-          message: isSenseVoice
+          message: request.provider === 'sensevoice'
             ? '无法结束录音，请重新录制。'
             : '无法结束粤语录音，请重新录制。'
         })

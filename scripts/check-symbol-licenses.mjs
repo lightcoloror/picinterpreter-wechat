@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -21,9 +21,28 @@ const inventoryPath = path.join(
   'compliance/symbol-license-inventory.json'
 )
 
-const sourceBoardsPath = path.resolve(projectRoot, '../cboard/src/api/boards.json')
-const sourceBytes = readFileSync(sourceBoardsPath)
-const sourceBoards = JSON.parse(sourceBytes.toString('utf8')).advanced
+const sourceBoardsOption = process.argv.find(argument => argument.startsWith('--source-boards='))
+const sourceBoardsPath = sourceBoardsOption
+  ? path.resolve(sourceBoardsOption.slice('--source-boards='.length))
+  : path.resolve(projectRoot, '../cboard/src/api/boards.json')
+if (!existsSync(sourceBoardsPath)) {
+  console.error('Source boards are missing. Pass --source-boards=<file> for the source listed in the generated boards manifest.')
+  process.exit(1)
+}
+const sourceBoardsBytes = readFileSync(sourceBoardsPath)
+const formalRelease = process.argv.includes('--formal-release')
+const writeInventory = process.argv.includes('--write-inventory')
+try {
+  const generated = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  if (createHash('sha256').update(sourceBoardsBytes).digest('hex') !== generated.boardsSha256) {
+    console.error('Source boards do not match the generated boards provenance hash: different CBoard source snapshot. Pass the matching source with --source-boards=<file>.')
+    process.exit(1)
+  }
+} catch {
+  console.error('Packaged boards need a readable source manifest for formal review or inventory updates.')
+  process.exit(1)
+}
+const sourceBoards = JSON.parse(sourceBoardsBytes.toString('utf8')).advanced
 const sourceImages = new Map(Object.values(sourceBoards).flatMap(board =>
   Object.values(board.tiles).map(tile => [`${board.id}:${tile.id}`, tile.image])
 ))
@@ -57,6 +76,84 @@ function countByProvider(inventory) {
   }, {})
 }
 
+function validateFrozenRelease(release, review, inventory, errors) {
+  const isText = value => typeof value === 'string' && value.trim() === value && value.length > 0
+  if (!release || !isText(release.releaseId) || !Array.isArray(release.assets) ||
+      !Array.isArray(release.templates) || !Array.isArray(release.revokedSourceRefs) ||
+      !release.revokedSourceRefs.every(isText)) {
+    errors.push('Frozen symbol release is malformed.')
+    return
+  }
+
+  const assetIds = new Set()
+  const approvedIds = new Set()
+  const files = new Set()
+  const revoked = new Set(release.revokedSourceRefs)
+  const allowedKinds = new Set(['quantity', 'negation', 'role-direction'])
+  const providersByFile = new Map()
+  for (const item of inventory) {
+    if (!item.image?.startsWith('/assets/')) continue
+    const file = item.image.slice(1)
+    if (!providersByFile.has(file)) providersByFile.set(file, new Set())
+    providersByFile.get(file).add(item.provider)
+  }
+  const sourceRoot = realpathSync(path.join(projectRoot, 'src'))
+  for (const asset of release.assets) {
+    if (!asset || ![asset.assetId, asset.sourceRef, asset.sourceLicense, asset.reviewVersion].every(isText) ||
+        asset.releaseId !== release.releaseId || typeof asset.abstainEligibility !== 'boolean' ||
+        typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
+      errors.push('Frozen symbol asset has an invalid identity, SHA-256 or review version.')
+      continue
+    }
+    if (assetIds.has(asset.assetId)) errors.push(`Duplicate frozen asset ID ${asset.assetId}.`)
+    assetIds.add(asset.assetId)
+    if (asset.status !== 'approved' || revoked.has(asset.sourceRef)) {
+      errors.push(`Frozen asset ${asset.assetId} is unchecked, revoked or has a revoked source.`)
+      continue
+    }
+    if (typeof asset.file !== 'string' || !/^assets\/cboard-default\/[\w.-]+\.(?:png|jpe?g|gif)$/.test(asset.file)) {
+      errors.push(`Frozen asset ${asset.assetId} has an invalid packaged image path.`)
+      continue
+    }
+    if (files.has(asset.file)) errors.push(`Duplicate frozen asset file ${asset.file}.`)
+    files.add(asset.file)
+    const providers = providersByFile.get(asset.file) || []
+    if ([...providers].some(provider => review.providers[provider]?.status !== 'approved')) {
+      errors.push(`Frozen asset ${asset.assetId} has a built-in provider without approval.`)
+      continue
+    }
+    const file = path.join(sourceRoot, asset.file)
+    try {
+      const resolvedFile = realpathSync(file)
+      const relative = path.relative(sourceRoot, resolvedFile)
+      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error('Image escapes the source tree')
+      }
+      if (createHash('sha256').update(readFileSync(resolvedFile)).digest('hex') !== asset.sha256) {
+        throw new Error('Incorrect SHA-256')
+      }
+      approvedIds.add(asset.assetId)
+    } catch {
+      errors.push(`Frozen asset ${asset.assetId} file is missing or does not match its SHA-256.`)
+    }
+  }
+
+  const templateIds = new Set()
+  for (const template of release.templates) {
+    if (!template || ![template.templateId, template.reviewVersion].every(isText) ||
+        typeof template.text !== 'string' || !template.text.trim() ||
+        template.releaseId !== release.releaseId || template.status !== 'approved' ||
+        !Array.isArray(template.assetIds) || !template.assetIds.length ||
+        !template.assetIds.every(id => approvedIds.has(id)) ||
+        !Array.isArray(template.kinds) || !template.kinds.every(kind => allowedKinds.has(kind))) {
+      errors.push('Frozen combination template is unapproved, revoked, missing a review version or references invalid assets.')
+      continue
+    }
+    if (templateIds.has(template.templateId)) errors.push(`Duplicate frozen template ID ${template.templateId}.`)
+    templateIds.add(template.templateId)
+  }
+}
+
 if (!existsSync(boardsPath) || !existsSync(reviewPath)) {
   throw new Error('Generated boards or symbol release review is missing.')
 }
@@ -66,19 +163,8 @@ const review = JSON.parse(readFileSync(reviewPath, 'utf8'))
 const inventory = buildInventory(boards)
 const counts = countByProvider(inventory)
 const errors = []
-const formalRelease = process.argv.includes('--formal-release')
-const writeInventory = process.argv.includes('--write-inventory')
-
-if (formalRelease || writeInventory) {
-  const sourceHash = createHash('sha256').update(sourceBytes).digest('hex')
-  try {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    if (manifest.boardsSha256 !== sourceHash) {
-      errors.push('Packaged boards were generated from a different CBoard source snapshot.')
-    }
-  } catch {
-    errors.push('Packaged boards need a readable source manifest for formal review or inventory updates.')
-  }
+if (Object.hasOwn(review, 'frozenRelease') || process.argv.includes('--require-frozen-release')) {
+  validateFrozenRelease(review.frozenRelease, review, inventory, errors)
 }
 
 for (const provider of Object.keys(counts)) {

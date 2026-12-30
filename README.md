@@ -1174,3 +1174,9 @@ yarn test:e2e:weapp:enable-service # 仅首次且明确同意开启 localhost �
 - 证据：2026-08-26 使用微信开发者工具 Skill `0.3.10`、正式 AppID `wx02246603dc9a960c` 和已授权 WechatSI `0.3.4` 成功 `auto_preview`；用户在手机反馈“没什么问题”。同轮 production build、`90` 个测试文件中的 `397` 项测试和质量门 `11/11` 通过；预览报告 main `1,314,153 B`。GitHub 只读检查确认 `lightcoloror/picinterpreter-wechat` 仍为私有仓库。
 - 生效范围：微信正式发布证据模型、示例配置、门禁测试和本机发布基线；不改变患者/照护者业务行为，不代表官方性能扫描、公开源码、素材许可、备案、域名或正式后端已完成。
 - 记录：Codex (GPT-5.6 Sol)，2026-08-26 19:15:57。
+
+## 关于作者
+
+我是[阿灿](https://tuyujia.com.cn/acan/)，一个学了 8 年中医、现在做保险经纪、业余时间用 AI 做软件的人。
+
+如果你好奇我平时还折腾些什么，欢迎翻翻[我的开源工具箱](https://tuyujia.com.cn/acan/tools.html)。
